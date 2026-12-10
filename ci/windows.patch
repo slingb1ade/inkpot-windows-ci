@@ -1,9 +1,9 @@
 diff --git a/.github/workflows/windows.yml b/.github/workflows/windows.yml
 new file mode 100644
-index 0000000..838be2f
+index 0000000..f53f977
 --- /dev/null
 +++ b/.github/workflows/windows.yml
-@@ -0,0 +1,139 @@
+@@ -0,0 +1,135 @@
 +# Inkpot for Windows: unit tests, release + test builds, release check, end-to-end on a real (virtual) disk.
 +# Runs on the CI mirror. The mirror holds only this file and ci/windows.patch (+ ci/windows.tree):
 +# each job clones Inkpot from Codeberg at the pinned base, applies the patch and checks the tree id,
@@ -27,12 +27,11 @@ index 0000000..838be2f
 +        shell: bash
 +        run: |
 +          git config --global core.autocrlf false
-+          git clone --quiet "$INKPOT_UPSTREAM" src
++          git clone --quiet "$INKPOT_UPSTREAM" src || { echo "::error::source: clone of $INKPOT_UPSTREAM failed"; exit 1; }
 +          cd src
-+          git checkout --quiet "$INKPOT_BASE"
-+          git apply --whitespace=nowarn ../ci/windows.patch
-+          git add -A
-+          test "$(git write-tree)" = "$(cat ../ci/windows.tree)"
++          git checkout --quiet "$INKPOT_BASE" || { echo "::error::source: base $INKPOT_BASE not found"; exit 1; }
++          git apply --index --whitespace=nowarn ../ci/windows.patch || { echo "::error::source: patch did not apply"; exit 1; }
++          test "$(git write-tree)" = "$(cat ../ci/windows.tree)" || { echo "::error::source: tree $(git write-tree) is not ../ci/windows.tree"; exit 1; }
 +      - uses: msys2/setup-msys2@v2
 +        with:
 +          msystem: UCRT64
@@ -52,12 +51,11 @@ index 0000000..838be2f
 +        shell: bash
 +        run: |
 +          git config --global core.autocrlf false
-+          git clone --quiet "$INKPOT_UPSTREAM" src
++          git clone --quiet "$INKPOT_UPSTREAM" src || { echo "::error::source: clone of $INKPOT_UPSTREAM failed"; exit 1; }
 +          cd src
-+          git checkout --quiet "$INKPOT_BASE"
-+          git apply --whitespace=nowarn ../ci/windows.patch
-+          git add -A
-+          test "$(git write-tree)" = "$(cat ../ci/windows.tree)"
++          git checkout --quiet "$INKPOT_BASE" || { echo "::error::source: base $INKPOT_BASE not found"; exit 1; }
++          git apply --index --whitespace=nowarn ../ci/windows.patch || { echo "::error::source: patch did not apply"; exit 1; }
++          test "$(git write-tree)" = "$(cat ../ci/windows.tree)" || { echo "::error::source: tree $(git write-tree) is not ../ci/windows.tree"; exit 1; }
 +      - uses: msys2/setup-msys2@v2
 +        with:
 +          msystem: UCRT64
@@ -93,12 +91,11 @@ index 0000000..838be2f
 +        shell: bash
 +        run: |
 +          git config --global core.autocrlf false
-+          git clone --quiet "$INKPOT_UPSTREAM" src
++          git clone --quiet "$INKPOT_UPSTREAM" src || { echo "::error::source: clone of $INKPOT_UPSTREAM failed"; exit 1; }
 +          cd src
-+          git checkout --quiet "$INKPOT_BASE"
-+          git apply --whitespace=nowarn ../ci/windows.patch
-+          git add -A
-+          test "$(git write-tree)" = "$(cat ../ci/windows.tree)"
++          git checkout --quiet "$INKPOT_BASE" || { echo "::error::source: base $INKPOT_BASE not found"; exit 1; }
++          git apply --index --whitespace=nowarn ../ci/windows.patch || { echo "::error::source: patch did not apply"; exit 1; }
++          test "$(git write-tree)" = "$(cat ../ci/windows.tree)" || { echo "::error::source: tree $(git write-tree) is not ../ci/windows.tree"; exit 1; }
 +      - uses: actions/download-artifact@v4
 +        with:
 +          name: inkpot-windows
@@ -122,12 +119,11 @@ index 0000000..838be2f
 +        shell: bash
 +        run: |
 +          git config --global core.autocrlf false
-+          git clone --quiet "$INKPOT_UPSTREAM" src
++          git clone --quiet "$INKPOT_UPSTREAM" src || { echo "::error::source: clone of $INKPOT_UPSTREAM failed"; exit 1; }
 +          cd src
-+          git checkout --quiet "$INKPOT_BASE"
-+          git apply --whitespace=nowarn ../ci/windows.patch
-+          git add -A
-+          test "$(git write-tree)" = "$(cat ../ci/windows.tree)"
++          git checkout --quiet "$INKPOT_BASE" || { echo "::error::source: base $INKPOT_BASE not found"; exit 1; }
++          git apply --index --whitespace=nowarn ../ci/windows.patch || { echo "::error::source: patch did not apply"; exit 1; }
++          test "$(git write-tree)" = "$(cat ../ci/windows.tree)" || { echo "::error::source: tree $(git write-tree) is not ../ci/windows.tree"; exit 1; }
 +      - uses: msys2/setup-msys2@v2
 +        with:
 +          msystem: UCRT64
@@ -3117,10 +3113,10 @@ index 0000000..5373c70
 +sys.exit(1 if failed else 0)
 diff --git a/test_packaging.py b/test_packaging.py
 new file mode 100644
-index 0000000..50b014f
+index 0000000..38460ab
 --- /dev/null
 +++ b/test_packaging.py
-@@ -0,0 +1,128 @@
+@@ -0,0 +1,132 @@
 +"""Windows port Task 8: what each build ships. Run: python3 test_packaging.py
 +
 +- the Linux AppImage copies every module inkpot.py reaches (a missing one starts the app and then fails on
@@ -3246,6 +3242,10 @@ index 0000000..50b014f
 +for job in ("unit:", "build:", "release-check:", "e2e:"):
 +    ok(f"workflow_job_{job[:-1]}", f"\n  {job}" in wf)
 +ok("workflow_pins_base", "9745ef2" in wf)
++# Windows checkouts have core.filemode=false: "git add -A" drops the exec bit the patch sets,
++# so the tree id never matches. "git apply --index" stages modes from the patch itself.
++ok("workflow_apply_keeps_modes", wf.count("git apply --index") == 4 and "git add -A" not in wf)
++ok("workflow_source_says_why", wf.count("::error::source:") >= 12)
 +
 +print(f"\n{passed} passed, {failed} failed")
 +sys.exit(1 if failed else 0)

@@ -21,12 +21,11 @@ jobs:
         shell: bash
         run: |
           git config --global core.autocrlf false
-          git clone --quiet "$INKPOT_UPSTREAM" src
+          git clone --quiet "$INKPOT_UPSTREAM" src || { echo "::error::source: clone of $INKPOT_UPSTREAM failed"; exit 1; }
           cd src
-          git checkout --quiet "$INKPOT_BASE"
-          git apply --whitespace=nowarn ../ci/windows.patch
-          git add -A
-          test "$(git write-tree)" = "$(cat ../ci/windows.tree)"
+          git checkout --quiet "$INKPOT_BASE" || { echo "::error::source: base $INKPOT_BASE not found"; exit 1; }
+          git apply --index --whitespace=nowarn ../ci/windows.patch || { echo "::error::source: patch did not apply"; exit 1; }
+          test "$(git write-tree)" = "$(cat ../ci/windows.tree)" || { echo "::error::source: tree $(git write-tree) is not ../ci/windows.tree"; exit 1; }
       - uses: msys2/setup-msys2@v2
         with:
           msystem: UCRT64
@@ -46,12 +45,11 @@ jobs:
         shell: bash
         run: |
           git config --global core.autocrlf false
-          git clone --quiet "$INKPOT_UPSTREAM" src
+          git clone --quiet "$INKPOT_UPSTREAM" src || { echo "::error::source: clone of $INKPOT_UPSTREAM failed"; exit 1; }
           cd src
-          git checkout --quiet "$INKPOT_BASE"
-          git apply --whitespace=nowarn ../ci/windows.patch
-          git add -A
-          test "$(git write-tree)" = "$(cat ../ci/windows.tree)"
+          git checkout --quiet "$INKPOT_BASE" || { echo "::error::source: base $INKPOT_BASE not found"; exit 1; }
+          git apply --index --whitespace=nowarn ../ci/windows.patch || { echo "::error::source: patch did not apply"; exit 1; }
+          test "$(git write-tree)" = "$(cat ../ci/windows.tree)" || { echo "::error::source: tree $(git write-tree) is not ../ci/windows.tree"; exit 1; }
       - uses: msys2/setup-msys2@v2
         with:
           msystem: UCRT64
@@ -87,12 +85,11 @@ jobs:
         shell: bash
         run: |
           git config --global core.autocrlf false
-          git clone --quiet "$INKPOT_UPSTREAM" src
+          git clone --quiet "$INKPOT_UPSTREAM" src || { echo "::error::source: clone of $INKPOT_UPSTREAM failed"; exit 1; }
           cd src
-          git checkout --quiet "$INKPOT_BASE"
-          git apply --whitespace=nowarn ../ci/windows.patch
-          git add -A
-          test "$(git write-tree)" = "$(cat ../ci/windows.tree)"
+          git checkout --quiet "$INKPOT_BASE" || { echo "::error::source: base $INKPOT_BASE not found"; exit 1; }
+          git apply --index --whitespace=nowarn ../ci/windows.patch || { echo "::error::source: patch did not apply"; exit 1; }
+          test "$(git write-tree)" = "$(cat ../ci/windows.tree)" || { echo "::error::source: tree $(git write-tree) is not ../ci/windows.tree"; exit 1; }
       - uses: actions/download-artifact@v4
         with:
           name: inkpot-windows
@@ -116,12 +113,11 @@ jobs:
         shell: bash
         run: |
           git config --global core.autocrlf false
-          git clone --quiet "$INKPOT_UPSTREAM" src
+          git clone --quiet "$INKPOT_UPSTREAM" src || { echo "::error::source: clone of $INKPOT_UPSTREAM failed"; exit 1; }
           cd src
-          git checkout --quiet "$INKPOT_BASE"
-          git apply --whitespace=nowarn ../ci/windows.patch
-          git add -A
-          test "$(git write-tree)" = "$(cat ../ci/windows.tree)"
+          git checkout --quiet "$INKPOT_BASE" || { echo "::error::source: base $INKPOT_BASE not found"; exit 1; }
+          git apply --index --whitespace=nowarn ../ci/windows.patch || { echo "::error::source: patch did not apply"; exit 1; }
+          test "$(git write-tree)" = "$(cat ../ci/windows.tree)" || { echo "::error::source: tree $(git write-tree) is not ../ci/windows.tree"; exit 1; }
       - uses: msys2/setup-msys2@v2
         with:
           msystem: UCRT64
