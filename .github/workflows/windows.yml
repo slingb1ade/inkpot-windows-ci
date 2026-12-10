@@ -1,0 +1,139 @@
+# Inkpot for Windows: unit tests, release + test builds, release check, end-to-end on a real (virtual) disk.
+# Runs on the CI mirror. The mirror holds only this file and ci/windows.patch (+ ci/windows.tree):
+# each job clones Inkpot from Codeberg at the pinned base, applies the patch and checks the tree id,
+# so the code under test is exactly branch "windows".
+name: windows
+on:
+  push:
+  workflow_dispatch:
+
+env:
+  INKPOT_BASE: 9745ef2
+  INKPOT_UPSTREAM: https://codeberg.org/Linklabs/Inkpot.git
+
+jobs:
+  unit:
+    runs-on: windows-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - name: source
+        shell: bash
+        run: |
+          git config --global core.autocrlf false
+          git clone --quiet "$INKPOT_UPSTREAM" src
+          cd src
+          git checkout --quiet "$INKPOT_BASE"
+          git apply --whitespace=nowarn ../ci/windows.patch
+          git add -A
+          test "$(git write-tree)" = "$(cat ../ci/windows.tree)"
+      - uses: msys2/setup-msys2@v2
+        with:
+          msystem: UCRT64
+          update: true
+          install: mingw-w64-ucrt-x86_64-python
+      - name: unit tests
+        shell: msys2 {0}
+        working-directory: src
+        run: python ci/run_tests.py ci/windows-tests.txt
+
+  build:
+    runs-on: windows-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+      - name: source
+        shell: bash
+        run: |
+          git config --global core.autocrlf false
+          git clone --quiet "$INKPOT_UPSTREAM" src
+          cd src
+          git checkout --quiet "$INKPOT_BASE"
+          git apply --whitespace=nowarn ../ci/windows.patch
+          git add -A
+          test "$(git write-tree)" = "$(cat ../ci/windows.tree)"
+      - uses: msys2/setup-msys2@v2
+        with:
+          msystem: UCRT64
+          update: true
+          install: >-
+            mingw-w64-ucrt-x86_64-python
+            mingw-w64-ucrt-x86_64-python-pip
+            mingw-w64-ucrt-x86_64-python-gobject
+            mingw-w64-ucrt-x86_64-python-pillow
+            mingw-w64-ucrt-x86_64-gtk4
+            mingw-w64-ucrt-x86_64-libadwaita
+            mingw-w64-ucrt-x86_64-pyinstaller
+      - name: release build
+        shell: msys2 {0}
+        working-directory: src
+        run: bash packaging/windows/build.sh release
+      - name: test build
+        shell: msys2 {0}
+        working-directory: src
+        run: bash packaging/windows/build.sh test
+      - uses: actions/upload-artifact@v4
+        with:
+          name: inkpot-windows
+          path: src/dist/
+
+  release-check:
+    needs: build
+    runs-on: windows-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - name: source
+        shell: bash
+        run: |
+          git config --global core.autocrlf false
+          git clone --quiet "$INKPOT_UPSTREAM" src
+          cd src
+          git checkout --quiet "$INKPOT_BASE"
+          git apply --whitespace=nowarn ../ci/windows.patch
+          git add -A
+          test "$(git write-tree)" = "$(cat ../ci/windows.tree)"
+      - uses: actions/download-artifact@v4
+        with:
+          name: inkpot-windows
+          path: src/dist
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: release check
+        shell: bash
+        working-directory: src
+        run: |
+          (cd dist && sha256sum -c ./*.sha256)
+          python ci/release_check.py dist/Inkpot-*-windows-x64.zip
+
+  e2e:
+    runs-on: windows-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - name: source
+        shell: bash
+        run: |
+          git config --global core.autocrlf false
+          git clone --quiet "$INKPOT_UPSTREAM" src
+          cd src
+          git checkout --quiet "$INKPOT_BASE"
+          git apply --whitespace=nowarn ../ci/windows.patch
+          git add -A
+          test "$(git write-tree)" = "$(cat ../ci/windows.tree)"
+      - uses: msys2/setup-msys2@v2
+        with:
+          msystem: UCRT64
+          update: true
+          install: mingw-w64-ucrt-x86_64-python
+      - name: xz.exe beside inkpot.py
+        shell: msys2 {0}
+        working-directory: src
+        run: |
+          bash packaging/windows/build.sh fetch-xz
+          cp packaging/windows/build/xz/xz.exe ./xz.exe
+      - name: end to end
+        shell: msys2 {0}
+        working-directory: src
+        run: python ci/e2e_windows.py
