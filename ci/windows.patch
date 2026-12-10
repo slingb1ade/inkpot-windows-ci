@@ -286,10 +286,10 @@ index 641fe14..f6cca45 100644
          r = run(argv, input=pw + "\n", capture_output=True, text=True, env={**os.environ, "LC_ALL": "C"})
 diff --git a/ci/e2e_windows.py b/ci/e2e_windows.py
 new file mode 100644
-index 0000000..dab5422
+index 0000000..213b756
 --- /dev/null
 +++ b/ci/e2e_windows.py
-@@ -0,0 +1,242 @@
+@@ -0,0 +1,248 @@
 +"""Windows CI end-to-end test: real modules, a real (virtual) disk, elevated runner.
 +
 +Run from the repo root on a GitHub windows runner, under MSYS2 Python, with xz.exe beside inkpot.py:
@@ -347,14 +347,15 @@ index 0000000..dab5422
 +
 +
 +WS = os.environ.get("GITHUB_WORKSPACE") or sys.exit("GITHUB_WORKSPACE is not set")
-+WORK = os.path.join(WS, "e2e")
-+VHD = os.path.join(WORK, "card.vhdx")
++# Windows-shaped paths: MSYS2's Python joins with "/", and diskpart refuses those ("must be fully qualified")
++WORK = plat.winpath(os.path.join(WS, "e2e"))
++VHD = plat.winpath(os.path.join(WORK, "card.vhdx"))
 +FIX = os.path.join(ROOT, "test_win_fixtures", "e2e-card.img.xz")
-+IMG = os.path.join(WORK, "card.img")
++IMG = plat.winpath(os.path.join(WORK, "card.img"))
 +
 +
 +def diskpart(lines):
-+    script = os.path.join(WORK, "diskpart.txt")
++    script = plat.winpath(os.path.join(WORK, "diskpart.txt"))
 +    with open(script, "w", encoding="ascii") as f:
 +        f.write("\r\n".join(lines) + "\r\n")
 +    r = subprocess.run(["diskpart", "/s", script], capture_output=True, text=True, errors="replace", timeout=300)
@@ -417,12 +418,17 @@ index 0000000..dab5422
 +    rc, out = diskpart([f'create vdisk file="{VHD}" maximum=512 type=expandable',
 +                        f'select vdisk file="{VHD}"', "attach vdisk"])
 +    ok("vhd_attached", rc == 0, out[-400:])
++    if rc != 0:
++        return                      # nothing attached: every later step would only repeat this failure
 +    try:
 +        rc, out, err = ps_out("$d = Get-DiskImage -ImagePath $env:VHD | Get-Disk\n"
 +                              "if ($d.IsOffline) { Set-Disk -Number $d.Number -IsOffline $false }\n"
 +                              "if ($d.IsReadOnly) { Set-Disk -Number $d.Number -IsReadOnly $false }\n"
 +                              "$d.Number", {"VHD": VHD})
-+        ok("vhd_number", rc == 0 and out.strip().isdigit(), (out, err))
++        got = rc == 0 and out.strip().splitlines() and out.strip().splitlines()[-1].strip().isdigit()
++        ok("vhd_number", got, (out, err))
++        if not got:
++            return                  # the finally below still detaches the VHD
 +        number = int(out.strip().splitlines()[-1])
 +        rc, out, err = ps_out("(Get-Partition -DriveLetter ($env:SystemDrive.Substring(0,1))).DiskNumber")
 +        sysdisk = int(out.strip()) if rc == 0 and out.strip().isdigit() else None
@@ -659,14 +665,15 @@ index 0000000..185ac85
 +    sys.exit(main(sys.argv[1] if len(sys.argv) > 1 else "ci/windows-tests.txt"))
 diff --git a/ci/windows-tests.txt b/ci/windows-tests.txt
 new file mode 100644
-index 0000000..7f5204a
+index 0000000..f3ab22a
 --- /dev/null
 +++ b/ci/windows-tests.txt
 @@ -0,0 +1,14 @@
 +# Test scripts the Windows CI unit job runs under MSYS2 Python (native Windows).
 +# Left out: scripts that build FAT/ext4 images with mkfs.fat/debugfs or drive Linux tools (dd, lsblk,
 +# openssl as a dependency, resize2fs); Linux CI covers those and ci/e2e_windows.py covers the Windows
-+# FAT and raw-disk paths on a real disk.
++# FAT and raw-disk paths on a real disk. test_verify.py is Linux-only too (O_DIRECT on a plain file standing in
++# for a card); Windows verify is win_verify, covered by test_win_write.py and the e2e run.
 +test_plat.py
 +test_crypt_sha512.py
 +test_wintz.py
@@ -675,7 +682,6 @@ index 0000000..7f5204a
 +test_win_write.py
 +test_win_ui.py
 +test_setups.py
-+test_verify.py
 +test_packaging.py
 diff --git a/crypt_sha512.py b/crypt_sha512.py
 new file mode 100644
@@ -2731,10 +2737,10 @@ index 0000000..e0f0e80
 +exe_sha256=a12a6d835f7a6badc2d67969592fb195b4fca123d727eba596ce89c3a09e1e2f
 diff --git a/plat.py b/plat.py
 new file mode 100644
-index 0000000..75c0a93
+index 0000000..7692e5b
 --- /dev/null
 +++ b/plat.py
-@@ -0,0 +1,50 @@
+@@ -0,0 +1,60 @@
 +"""
 +Inkpot — which operating system we are on (v0.9, Windows port).
 +
@@ -2775,6 +2781,16 @@ index 0000000..75c0a93
 +    if not base:
 +        raise RuntimeError("APPDATA is not set")
 +    return os.path.join(base, "Inkpot")
++
++
++def winpath(p):
++    """`p` with every "/" turned into "\\" when it is a Windows drive path (X:...). MSYS2's Python, which builds
++    and tests Inkpot, writes such paths with "/", and Windows tools (diskpart, Add-PartitionAccessPath) refuse
++    them. Paths without a drive (Linux paths, \\\\?\\Volume{...}) come back unchanged."""
++    p = str(p)
++    if len(p) >= 2 and p[1] == ":" and p[0].isalpha():
++        return p.replace("/", "\\")
++    return p
 +
 +
 +def no_window():
@@ -3251,10 +3267,10 @@ index 0000000..38460ab
 +sys.exit(1 if failed else 0)
 diff --git a/test_plat.py b/test_plat.py
 new file mode 100644
-index 0000000..72d3b3b
+index 0000000..3cf94af
 --- /dev/null
 +++ b/test_plat.py
-@@ -0,0 +1,109 @@
+@@ -0,0 +1,120 @@
 +"""Windows port Task 1: the platform seam and guarded imports. Run: python3 test_plat.py"""
 +import os
 +import subprocess
@@ -3288,9 +3304,8 @@ index 0000000..72d3b3b
 +    import os, sys
 +    sys.modules["pwd"] = None
 +    sys.modules["fcntl"] = None
-+    del os.geteuid
-+    del os.chown
-+    del os.statvfs
++    for _n in ("geteuid", "chown", "statvfs"):   # absent on real Windows already
++        os.__dict__.pop(_n, None)
 +    import fake_gi; fake_gi.install()
 +    import plat
 +    plat.IS_WINDOWS = True
@@ -3303,23 +3318,24 @@ index 0000000..72d3b3b
 +ok("inkpot, verify, setups, saveimage import with no pwd, fcntl, geteuid, chown or statvfs", rc == 0 and "IMPORTED" in out, out[-800:])
 +ok("invoking_home works without pwd", "HOME /x" in out, out[-300:])
 +
-+rc, out = run_child("""
-+    import fake_gi; fake_gi.install()
-+    import pwd, fcntl, inkpot, verify
-+    print(inkpot.pwd is pwd, verify.fcntl is fcntl)
-+    import inspect
-+    d = inspect.signature(inkpot.invoking_home).parameters
-+    print(d["getpwnam"].default is pwd.getpwnam, d["getpwuid"].default is pwd.getpwuid)
-+    import os, setups, saveimage
-+    c = inspect.signature(inkpot.chown_outputs).parameters
-+    print(c["getpwuid"].default is pwd.getpwuid, c["chown"].default is os.chown)
-+    print(inspect.signature(setups.Store.__init__).parameters["chown"].default is os.chown,
-+          inspect.signature(saveimage.check_dest).parameters["statvfs"].default is os.statvfs)
-+""")
-+lines = out.split()
-+ok("on Linux the same pwd and fcntl modules are bound", lines[:2] == ["True", "True"], out[-400:])
-+ok("on Linux the pwd defaults are the very same functions", lines[2:4] == ["True", "True"], out[-400:])
-+ok("on Linux chown/statvfs defaults are the very same functions", lines[4:8] == ["True"] * 4, out[-400:])
++if os.name != "nt":   # these compare against Linux's own pwd/fcntl/chown/statvfs
++    rc, out = run_child("""
++        import fake_gi; fake_gi.install()
++        import pwd, fcntl, inkpot, verify
++        print(inkpot.pwd is pwd, verify.fcntl is fcntl)
++        import inspect
++        d = inspect.signature(inkpot.invoking_home).parameters
++        print(d["getpwnam"].default is pwd.getpwnam, d["getpwuid"].default is pwd.getpwuid)
++        import os, setups, saveimage
++        c = inspect.signature(inkpot.chown_outputs).parameters
++        print(c["getpwuid"].default is pwd.getpwuid, c["chown"].default is os.chown)
++        print(inspect.signature(setups.Store.__init__).parameters["chown"].default is os.chown,
++              inspect.signature(saveimage.check_dest).parameters["statvfs"].default is os.statvfs)
++    """)
++    lines = out.split()
++    ok("on Linux the same pwd and fcntl modules are bound", lines[:2] == ["True", "True"], out[-400:])
++    ok("on Linux the pwd defaults are the very same functions", lines[2:4] == ["True", "True"], out[-400:])
++    ok("on Linux chown/statvfs defaults are the very same functions", lines[4:8] == ["True"] * 4, out[-400:])
 +
 +import plat  # noqa: E402
 +
@@ -3349,7 +3365,18 @@ index 0000000..72d3b3b
 +    else:
 +        os.environ["APPDATA"] = saved[1]
 +
-+ok("is_admin on Linux is euid 0", plat.is_admin() == (os.geteuid() == 0))
++if os.name == "nt":
++    ok("is_admin on Windows answers True or False", isinstance(plat.is_admin(), bool))
++else:
++    ok("is_admin on Linux is euid 0", plat.is_admin() == (os.geteuid() == 0))
++
++# MSYS2's Python (the CI build) writes Windows paths with "/"; tools such as diskpart and
++# Add-PartitionAccessPath refuse them. winpath() is the one place a path is made Windows-shaped.
++ok("winpath turns / into \\", plat.winpath("D:/a/_temp/inkpot-boot-x") == "D:\\a\\_temp\\inkpot-boot-x")
++ok("winpath leaves a Windows path alone", plat.winpath("C:\\Windows\\System32") == "C:\\Windows\\System32")
++ok("winpath mixed", plat.winpath("C:\\Windows/System32/tzutil.exe") == "C:\\Windows\\System32\\tzutil.exe")
++ok("winpath leaves a POSIX path alone (Linux test fakes)", plat.winpath("/tmp/x/y") == "/tmp/x/y")
++ok("winpath keeps a volume GUID path", plat.winpath("\\\\?\\Volume{abc}\\") == "\\\\?\\Volume{abc}\\")
 +ok("app_dir is this folder when not frozen", plat.app_dir() == HERE, plat.app_dir())
 +sys.frozen = True
 +sys._MEIPASS = os.path.join(HERE, "_internal")
@@ -3364,12 +3391,45 @@ index 0000000..72d3b3b
 +
 +print(f"\n{passed} passed, {failed} failed")
 +sys.exit(1 if failed else 0)
+diff --git a/test_setups.py b/test_setups.py
+index 3e248e9..0f8e90b 100644
+--- a/test_setups.py
++++ b/test_setups.py
+@@ -64,8 +64,10 @@ raises("duplicate name refused", lambda: setups.apply_edit(None, FORM, hasher=fa
+ store.save([s1], "Build card")
+ r = store.load()
+ ok("round trip", r["setups"] == [s1] and r["last"] == "Build card" and r["warning"] is None, r)
+-ok("file 0600", stat.S_IMODE(os.stat(FILE).st_mode) == 0o600, oct(os.stat(FILE).st_mode))
+-ok("folder 0700", stat.S_IMODE(os.stat(os.path.dirname(FILE)).st_mode) == 0o700)
++if os.name != "nt":   # Windows: the per-user %APPDATA% ACL guards the file, not POSIX modes
++    ok("file 0600", stat.S_IMODE(os.stat(FILE).st_mode) == 0o600, oct(os.stat(FILE).st_mode))
++if os.name != "nt":   # Windows: the per-user %APPDATA% ACL guards the file, not POSIX modes
++    ok("folder 0700", stat.S_IMODE(os.stat(os.path.dirname(FILE)).st_mode) == 0o700)
+ ok("chowned to the invoking user", (FILE + ".tmp", 1000, 1000) in chowns and (os.path.dirname(FILE), 1000, 1000) in chowns, chowns)
+ with open(FILE) as f:
+     text = f.read()
+@@ -127,12 +129,15 @@ st = setups.starter("Pacific/Auckland")
+ ok("starter fields", st["name"] == "Build card" and st["hostname"] == "pilnk-build" and st["user"] == "pilnk"
+    and st["ssh_on"] and st["ssh_password_login"] and st["wifi"] is None and st["timezone"] == "Pacific/Auckland"
+    and st["password_hash"] == "", st)
++import plat  # noqa: E402
++_was_windows, plat.IS_WINDOWS = plat.IS_WINDOWS, False   # these four drive the Linux branch
+ ok("tz from /etc/timezone", setups.laptop_timezone(read=lambda p: "Pacific/Auckland\n" if p == "/etc/timezone" else None,
+                                                     readlink=lambda p: None) == "Pacific/Auckland")
+ ok("tz from localtime link", setups.laptop_timezone(read=lambda p: None,
+                                                      readlink=lambda p: "/usr/share/zoneinfo/Europe/London") == "Europe/London")
+ ok("tz unknown", setups.laptop_timezone(read=lambda p: None, readlink=lambda p: None) == "")
+ ok("tz junk ignored", setups.laptop_timezone(read=lambda p: "../../etc\n", readlink=lambda p: None) == "")
++plat.IS_WINDOWS = _was_windows
+ 
+ # ── no ids: no chown, still 0600 ──
+ home2 = tempfile.mkdtemp(prefix="inkpot-home2-")
 diff --git a/test_win_bootfs.py b/test_win_bootfs.py
 new file mode 100644
-index 0000000..df639a5
+index 0000000..c460a9d
 --- /dev/null
 +++ b/test_win_bootfs.py
-@@ -0,0 +1,426 @@
+@@ -0,0 +1,432 @@
 +"""Windows port Task 6: card settings through the Windows FAT driver. Run: python3 test_win_bootfs.py
 +
 +No Windows here, so a small world stands in for it:
@@ -3794,6 +3854,12 @@ index 0000000..df639a5
 +ok("flush_fail_not_ok", r["ok"] is False and r["reason"].startswith("couldn't write the settings on the card"), r)
 +
 +plat.IS_WINDOWS = False
++# ── MSYS2's Python hands back temp folders as D:/...; Add-PartitionAccessPath gets a Windows path ──
++w = World(letter=None, add_fails=True)
++w.mkdtemp = lambda prefix: "D:/a/_temp/msys64/tmp/" + prefix + "x1"
++w.apply()
++ok("access_path_backslashes", w.added_folder() == "D:\\a\\_temp\\msys64\\tmp\\inkpot-boot-x1", w.added_folder())
++
 +print(f"\n{passed} passed, {failed} failed")
 +sys.exit(1 if failed else 0)
 diff --git a/test_win_fixtures/capture-cm856.json b/test_win_fixtures/capture-cm856.json
@@ -6847,10 +6913,10 @@ index 0000000..d00c7ca
 +sys.exit(1 if failed else 0)
 diff --git a/test_win_raw.py b/test_win_raw.py
 new file mode 100644
-index 0000000..bca8c06
+index 0000000..eeb6acd
 --- /dev/null
 +++ b/test_win_raw.py
-@@ -0,0 +1,427 @@
+@@ -0,0 +1,430 @@
 +"""Windows port Task 3: the raw-disk session (locks, identity check, aligned I/O). Run: python3 test_win_raw.py"""
 +import atexit
 +import ctypes
@@ -6954,7 +7020,10 @@ index 0000000..bca8c06
 +ok("win_error_19_winerror", getattr(e, "winerror", None) == 19)
 +ok("win_error_19_errno_eacces", e.errno == errno.EACCES, e.errno)
 +ok("win_error_5_errno_eacces", W.win_error(5).errno == errno.EACCES)
-+ok("win_error_other_errno_eio", W.win_error(1117).errno == errno.EIO)
++if os.name == "nt":   # Windows' own OSError picks the errno; the code we act on is .winerror
++    ok("win_error_other_keeps_winerror", W.win_error(1117).winerror == 1117)
++else:
++    ok("win_error_other_errno_eio", W.win_error(1117).errno == errno.EIO)
 +
 +# ── locks come before the raw open ──
 +k = kernel()
@@ -7954,10 +8023,10 @@ index 0000000..320427a
 +sys.exit(1 if failed else 0)
 diff --git a/test_wintz.py b/test_wintz.py
 new file mode 100644
-index 0000000..e5ab327
+index 0000000..8586716
 --- /dev/null
 +++ b/test_wintz.py
-@@ -0,0 +1,101 @@
+@@ -0,0 +1,106 @@
 +"""Windows port Task 6b: the laptop's time zone on Windows, and where setups live. Run: python3 test_wintz.py"""
 +import json
 +import os
@@ -8019,6 +8088,11 @@ index 0000000..e5ab327
 +ok("tzutil_absolute_path", seen and seen[0][0][0] == "C:\\Windows\\System32\\tzutil.exe" and seen[0][0][1:] == ["/g"],
 +   seen and seen[0][0])
 +ok("tzutil_timeout", seen and seen[0][1].get("timeout"), seen and seen[0][1])
++seen.clear()
++os.environ["SystemRoot"] = "C:/Windows"      # how MSYS2's Python reports it
++wintz.windows_zone(run=tz_ok)
++ok("tzutil_path_backslashes", seen and seen[0][0][0] == "C:\\Windows\\System32\\tzutil.exe", seen and seen[0][0])
++os.environ["SystemRoot"] = "C:\\Windows"
 +ok("dstoff_suffix_stripped", wintz.windows_zone(run=lambda a, **k: Out(0, "Pacific Standard Time_dstoff\n"))
 +   == "Pacific Standard Time")
 +ok("tzutil_fail_none", wintz.windows_zone(run=lambda a, **k: Out(1, "")) is None)
@@ -8636,7 +8710,7 @@ index e8a899c..312bd31 100644
      if packed:
 diff --git a/win_bootfs.py b/win_bootfs.py
 new file mode 100644
-index 0000000..1d96192
+index 0000000..aade38c
 --- /dev/null
 +++ b/win_bootfs.py
 @@ -0,0 +1,256 @@
@@ -8862,7 +8936,7 @@ index 0000000..1d96192
 +            return bootfs._fail(f"{NO_BOOT} (Windows didn't name its volume)", replaced)
 +        volume = vol_path.rstrip("\\")
 +        folder = mkdtemp(prefix="inkpot-boot-")
-+        env = {"INKPOT_DISK": str(number), "INKPOT_PATH": folder}
++        env = {"INKPOT_DISK": str(number), "INKPOT_PATH": plat.winpath(folder)}
 +        added, why = ps(PS_ADD, env)
 +        if not added:
 +            try:
@@ -10260,10 +10334,10 @@ index 0000000..605af80
 +}
 diff --git a/wintz.py b/wintz.py
 new file mode 100644
-index 0000000..befa538
+index 0000000..ffa089b
 --- /dev/null
 +++ b/wintz.py
-@@ -0,0 +1,52 @@
+@@ -0,0 +1,53 @@
 +"""
 +Inkpot on Windows: this laptop's time zone as an IANA name (v0.9, Windows port Task 6).
 +
@@ -10301,7 +10375,8 @@ index 0000000..befa538
 +
 +def windows_zone(run=subprocess.run):
 +    """Windows' own name for the current zone, or None if tzutil can't say."""
-+    exe = ntpath.join(os.environ.get("SystemRoot") or "C:\\Windows", "System32", "tzutil.exe")
++    import plat
++    exe = plat.winpath(ntpath.join(os.environ.get("SystemRoot") or "C:\\Windows", "System32", "tzutil.exe"))
 +    try:
 +        r = run([exe, "/g"], capture_output=True, text=True, timeout=10, **plat.no_window())
 +    except (OSError, subprocess.SubprocessError):
