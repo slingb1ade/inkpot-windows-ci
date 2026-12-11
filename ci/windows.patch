@@ -1840,6 +1840,18 @@ index 0000000..a28779f
 +            except OSError:
 +                pass
 +    return run
+diff --git a/fake_gi.py b/fake_gi.py
+index 5b7b42d..ee90c09 100644
+--- a/fake_gi.py
++++ b/fake_gi.py
+@@ -113,6 +113,7 @@ class Widget:
+     # progress
+     def pulse(self): self._pulses = getattr(self, "_pulses", 0) + 1
+     def set_vexpand(self, v): self._vexpand = bool(v)
++    def set_policy(self, h, v): self._policy = (h, v)
+     def get_vexpand(self): return getattr(self, "_vexpand", False)
+     def set_fraction(self, f): self._fraction = f
+     def get_fraction(self): return getattr(self, "_fraction", 0.0)
 diff --git a/fake_kernel32.py b/fake_kernel32.py
 new file mode 100644
 index 0000000..855fb6a
@@ -2060,7 +2072,7 @@ index 6823be2..49cc3f7 100644
          dev = stat(path).st_dev
      except OSError:
 diff --git a/inkpot.py b/inkpot.py
-index 2c21fef..45afa8c 100644
+index 2c21fef..5cfc106 100644
 --- a/inkpot.py
 +++ b/inkpot.py
 @@ -24,7 +24,10 @@ import threading
@@ -2339,7 +2351,21 @@ index 2c21fef..45afa8c 100644
  
      def start(self):
          threading.Thread(target=self._run, daemon=True).start()
-@@ -1165,6 +1298,7 @@ class InkpotWindow(Adw.ApplicationWindow):
+@@ -933,7 +1066,12 @@ class SetupsDialog(Gtk.Window):
+         self.root = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
+         for m in ("top", "bottom", "start", "end"):
+             getattr(self.root, f"set_margin_{m}")(16)
+-        self.set_child(self.root)
++        # v0.9: the open form is taller than a 1280x800 screen; scroll, so Save setup and Done stay reachable
++        scroller = Gtk.ScrolledWindow()
++        scroller.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.AUTOMATIC)
++        scroller.set_vexpand(True)
++        scroller.set_child(self.root)
++        self.set_child(scroller)
+         self.warning = Gtk.Label(label="", xalign=0)
+         self.warning.set_wrap(True)
+         self.warning.add_css_class("inkpot-warn")
+@@ -1165,6 +1303,7 @@ class InkpotWindow(Adw.ApplicationWindow):
          self.ticked = {}               # Inscribe: stable ID -> the card's record AS TICKED (re-checked before writing)
          self._card_rows = []           # Inscribe progress page: one {"bar", "state"} per card being written
          self._card_results = {}        # index -> result dict, filled as each card finishes
@@ -2347,7 +2373,7 @@ index 2c21fef..45afa8c 100644
  
          root = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
          self.set_content(root)
-@@ -1427,6 +1561,9 @@ class InkpotWindow(Adw.ApplicationWindow):
+@@ -1427,6 +1566,9 @@ class InkpotWindow(Adw.ApplicationWindow):
          footer = Gtk.Label(label=VERSION, xalign=0)
          footer.add_css_class("inkpot-footer")
          body.append(footer)
@@ -2357,7 +2383,7 @@ index 2c21fef..45afa8c 100644
          return body
  
      # ── BURN PAGE ──
-@@ -1466,6 +1603,15 @@ class InkpotWindow(Adw.ApplicationWindow):
+@@ -1466,6 +1608,15 @@ class InkpotWindow(Adw.ApplicationWindow):
          self.burn_speed.add_css_class("inkpot-burn-speed")
          box.append(self.burn_speed)
  
@@ -2373,7 +2399,7 @@ index 2c21fef..45afa8c 100644
          # Copy drive only: the twin warning gets its own line, big enough to be read.
          self.twin_note = Gtk.Label(label="")
          self.twin_note.add_css_class("inkpot-twin-note")
-@@ -1931,7 +2077,7 @@ class InkpotWindow(Adw.ApplicationWindow):
+@@ -1931,7 +2082,7 @@ class InkpotWindow(Adw.ApplicationWindow):
          primary.add_css_class("inkpot-drive-name")
          box.append(primary)
          label = drive.get("label", "").strip()
@@ -2382,7 +2408,7 @@ index 2c21fef..45afa8c 100644
          if label:
              bits.append("\u201c" + label + "\u201d")
          if drive.get("protected"):
-@@ -2022,6 +2168,18 @@ class InkpotWindow(Adw.ApplicationWindow):
+@@ -2022,6 +2173,18 @@ class InkpotWindow(Adw.ApplicationWindow):
          return (self.save_dest or "") + (".xz" if self.compress_check.get_active() else "")
  
      def _update_readiness(self):
@@ -2401,7 +2427,7 @@ index 2c21fef..45afa8c 100644
          if self.mode == "save":
              src, dest = self.selected_source, self.save_dest
              ready = bool(src and dest)
-@@ -2067,7 +2225,7 @@ class InkpotWindow(Adw.ApplicationWindow):
+@@ -2067,7 +2230,7 @@ class InkpotWindow(Adw.ApplicationWindow):
                      "<span foreground='" + INK + "'>" + GLib.markup_escape_text(setup["name"]) + "</span>"
                      "<span foreground='" + SEPIA + "'>  →  </span>"
                      "<span foreground='" + INK + "'>"
@@ -2410,7 +2436,7 @@ index 2c21fef..45afa8c 100644
              elif cards:
                  self.status.set_markup(soft + "Cards ticked. Now pick a setup in Settings.</span>")
              else:
-@@ -2081,7 +2239,7 @@ class InkpotWindow(Adw.ApplicationWindow):
+@@ -2081,7 +2244,7 @@ class InkpotWindow(Adw.ApplicationWindow):
          if packed:
              self.status.set_markup("<span foreground='" + INK_SOFT + "'>✗ " + GLib.markup_escape_text(packed) + "</span>")
          elif ready:
@@ -2419,7 +2445,7 @@ index 2c21fef..45afa8c 100644
              self.status.set_markup(
                  "<span foreground='" + SEPIA + "'>Ready to inscribe  </span>"
                  "<span foreground='" + INK + "'>" + GLib.markup_escape_text(os.path.basename(iso)) + "</span>"
-@@ -2185,6 +2343,9 @@ class InkpotWindow(Adw.ApplicationWindow):
+@@ -2185,6 +2348,9 @@ class InkpotWindow(Adw.ApplicationWindow):
          self.refresh_drives()
  
      def on_inscribe_clicked(self, _btn):
@@ -2429,7 +2455,7 @@ index 2c21fef..45afa8c 100644
          if self.mode == "settings":
              self._confirm_card_settings()
              return
-@@ -2222,7 +2383,7 @@ class InkpotWindow(Adw.ApplicationWindow):
+@@ -2222,7 +2388,7 @@ class InkpotWindow(Adw.ApplicationWindow):
          for i, d in enumerate(cards):
              name = " ".join(p for p in (d.get("vendor", ""), d.get("model", "")) if p).strip() or "USB drive"
              slot = self._slot_text(d)
@@ -2438,7 +2464,7 @@ index 2c21fef..45afa8c 100644
                           + (f" \u2192 {plan[i]['hostname']}" if plan else ""))
          n = len(cards)
          what = "it" if n == 1 else "each of them"
-@@ -2564,7 +2725,7 @@ class InkpotWindow(Adw.ApplicationWindow):
+@@ -2564,7 +2730,7 @@ class InkpotWindow(Adw.ApplicationWindow):
          self._card_rows, self._card_results = [], {}
          for d in cards:
              row = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4)
@@ -2447,7 +2473,7 @@ index 2c21fef..45afa8c 100644
              name.add_css_class("inkpot-drive-meta")
              row.append(name)
              bar = Gtk.ProgressBar()
-@@ -2631,6 +2792,7 @@ class InkpotWindow(Adw.ApplicationWindow):
+@@ -2631,6 +2797,7 @@ class InkpotWindow(Adw.ApplicationWindow):
          else:
              self.burn_headline.set_text(inscribe_headline(done, getattr(self, "_burn_setup_name", None)))
          self.burn_speed.set_text("Safe to remove the card." if n == 1 else "Safe to remove the cards.")
@@ -2455,7 +2481,7 @@ index 2c21fef..45afa8c 100644
          self._set_writing(False)
          self.burn_done_btn.set_label("Burn another")
          self.burn_done_btn.set_visible(True)
-@@ -2658,6 +2820,7 @@ class InkpotWindow(Adw.ApplicationWindow):
+@@ -2658,6 +2825,7 @@ class InkpotWindow(Adw.ApplicationWindow):
  
      def on_reset(self, _btn):
          self._burn_settings_skip = None
@@ -2463,7 +2489,7 @@ index 2c21fef..45afa8c 100644
          self.twin_note.set_visible(False)
          self.ticked = {}                # "Burn another": new cards go into the same slots, tick afresh
          self.cards_box.set_visible(False)
-@@ -2733,7 +2896,11 @@ class InkpotApp(Adw.Application):
+@@ -2733,7 +2901,11 @@ class InkpotApp(Adw.Application):
          _load_bundled_fonts()
          force_light_scheme()
          self._install_css()
@@ -2476,7 +2502,7 @@ index 2c21fef..45afa8c 100644
          win.present()
  
      def _install_css(self):
-@@ -2746,9 +2913,35 @@ class InkpotApp(Adw.Application):
+@@ -2746,9 +2918,35 @@ class InkpotApp(Adw.Application):
          )
  
  
@@ -3424,6 +3450,36 @@ index 3e248e9..0f8e90b 100644
  
  # ── no ids: no chown, still 0600 ──
  home2 = tempfile.mkdtemp(prefix="inkpot-home2-")
+diff --git a/test_ui_setups.py b/test_ui_setups.py
+index 2e6a0f9..38b5b84 100644
+--- a/test_ui_setups.py
++++ b/test_ui_setups.py
+@@ -149,5 +149,25 @@ d3.f_password2.set_text("pw")
+ d3.save_btn.emit("clicked")
+ ok("openssl missing shown", st3.saves == [] and "openssl" in d3.error.get_text(), d3.error.get_text())
+ 
++
++# ── v0.9: the dialog scrolls, so Save setup and Done stay reachable on a short screen (1280x800 VM) ──
++def scroller_between(widget, top):
++    w = getattr(widget, "_parent", None)
++    while w is not None and w is not top:
++        if type(w).__name__ == "ScrolledWindow":
++            return w
++        w = getattr(w, "_parent", None)
++    return None
++
++
++d4 = inkpot.SetupsDialog(None, FakeStore(), on_closed=lambda n: None, hasher=fake_hash)
++sw = scroller_between(d4.save_btn, d4)
++ok("save setup sits inside a scroller", sw is not None)
++ok("done sits inside the same scroller", sw is not None and scroller_between(d4.close_btn, d4) is sw)
++ok("scroller scrolls up and down only", sw is not None
++   and getattr(sw, "_policy", None) == (inkpot.Gtk.PolicyType.NEVER, inkpot.Gtk.PolicyType.AUTOMATIC),
++   getattr(sw, "_policy", None))
++ok("scroller fills the dialog", sw is not None and sw.get_vexpand())
++
+ print(f"\n{passed} passed, {failed} failed")
+ raise SystemExit(1 if failed else 0)
 diff --git a/test_win_bootfs.py b/test_win_bootfs.py
 new file mode 100644
 index 0000000..c460a9d
