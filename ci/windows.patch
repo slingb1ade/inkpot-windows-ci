@@ -665,10 +665,10 @@ index 0000000..185ac85
 +    sys.exit(main(sys.argv[1] if len(sys.argv) > 1 else "ci/windows-tests.txt"))
 diff --git a/ci/windows-tests.txt b/ci/windows-tests.txt
 new file mode 100644
-index 0000000..f3ab22a
+index 0000000..0695d21
 --- /dev/null
 +++ b/ci/windows-tests.txt
-@@ -0,0 +1,14 @@
+@@ -0,0 +1,15 @@
 +# Test scripts the Windows CI unit job runs under MSYS2 Python (native Windows).
 +# Left out: scripts that build FAT/ext4 images with mkfs.fat/debugfs or drive Linux tools (dd, lsblk,
 +# openssl as a dependency, resize2fs); Linux CI covers those and ci/e2e_windows.py covers the Windows
@@ -681,8 +681,9 @@ index 0000000..f3ab22a
 +test_win_raw.py
 +test_win_write.py
 +test_win_ui.py
-+test_setups.py
++test_win_setups.py
 +test_packaging.py
++test_ui_setups_scroll.py
 diff --git a/crypt_sha512.py b/crypt_sha512.py
 new file mode 100644
 index 0000000..53daf3b
@@ -1854,10 +1855,10 @@ index 5b7b42d..ee90c09 100644
      def get_fraction(self): return getattr(self, "_fraction", 0.0)
 diff --git a/fake_kernel32.py b/fake_kernel32.py
 new file mode 100644
-index 0000000..855fb6a
+index 0000000..8971ee8
 --- /dev/null
 +++ b/fake_kernel32.py
-@@ -0,0 +1,194 @@
+@@ -0,0 +1,214 @@
 +"""
 +Test helper (never shipped): a stand-in for win_raw.Kernel32 that behaves like Windows where it matters.
 +
@@ -1879,11 +1880,13 @@ index 0000000..855fb6a
 +ERROR_ACCESS_DENIED = 5
 +ERROR_WRITE_PROTECT = 19
 +ERROR_INVALID_PARAMETER = 87
++IOCTL_DISK_GET_DRIVE_LAYOUT_EX = 0x70050
 +
 +
 +class FakeKernel:
 +    def __init__(self, disks, volumes=None, serials=None, sector=512, wrap=None, device_number=None,
-+                 lock_fail=None, dismount_fail=None, refuse_no_buffering=False, readonly=(), error_at=None):
++                 lock_fail=None, dismount_fail=None, refuse_no_buffering=False, readonly=(), error_at=None,
++                 layouts=None):
 +        self.disks = dict(disks)
 +        self.volumes = dict(volumes or {})
 +        self.serials = dict(serials or {})
@@ -1895,6 +1898,7 @@ index 0000000..855fb6a
 +        self.refuse_no_buffering = refuse_no_buffering
 +        self.readonly = set(readonly)
 +        self.error_at = dict(error_at or {})              # disk -> (byte offset, winerror)
++        self.layouts = dict(layouts or {})                # disk -> (style, [partition lengths]); MBR pads to 4
 +        self.calls = []
 +        self.violations = []
 +        self.handles = {}                                 # handle -> dict(kind, target, access, flags)
@@ -1995,7 +1999,24 @@ index 0000000..855fb6a
 +            return struct.pack("<qIIII", 0, 11, 255, 63, self.sector) + struct.pack("<q", self._claimed(t))
 +        if code == W.IOCTL_DISK_UPDATE_PROPERTIES:
 +            return b""
++        if code == IOCTL_DISK_GET_DRIVE_LAYOUT_EX:
++            return self._layout(t)[:outsize or None]
 +        self._fail(ERROR_INVALID_PARAMETER, "unknown ioctl")
++
++    def _layout(self, t):
++        """DRIVE_LAYOUT_INFORMATION_EX as Windows returns it: 48-byte head, then 144-byte entries."""
++        style, lengths = self.layouts.get(t, ("RAW", []))
++        code = {"MBR": 0, "GPT": 1, "RAW": 2}[style]
++        lengths = list(lengths)
++        if style == "MBR":
++            lengths += [0] * (4 - len(lengths))        # MBR always reports four slots; unused ones are zero
++        out = struct.pack("<II", code, len(lengths)) + b"\x00" * 40
++        off = 1024 * 1024
++        for i, n in enumerate(lengths):
++            out += struct.pack("<I4xqqI??2x", code, off if n else 0, n, i + 1 if n else 0, False, False)
++            out += b"\x00" * 112
++            off += n
++        return out
 +
 +    def read_at(self, h, off, buf):
 +        n = self._check_io(h, off, buf, False)
@@ -2072,7 +2093,7 @@ index 6823be2..49cc3f7 100644
          dev = stat(path).st_dev
      except OSError:
 diff --git a/inkpot.py b/inkpot.py
-index 2c21fef..5cfc106 100644
+index 2c21fef..1d91e0d 100644
 --- a/inkpot.py
 +++ b/inkpot.py
 @@ -24,7 +24,10 @@ import threading
@@ -2270,16 +2291,17 @@ index 2c21fef..5cfc106 100644
      def __init__(self, cards, iso_path, total_bytes, verify_on,
                   on_progress, on_stage, on_card_done, on_error, unmount=None, worker=CardWorker, check="off",
 -                 settings=None):
-+                 settings=None, rescan=None, open_session=None):
++                 settings=None, rescan=None, open_session=None, hold_image=None):
          self.cards = cards
          self.iso_path = iso_path
          self.total_bytes = total_bytes
-@@ -860,11 +944,15 @@ class BatchBurn:
+@@ -860,11 +944,16 @@ class BatchBurn:
          self.worker = worker
          self.check = check
          self.settings = settings            # one dict per card (by index), or None
 +        self.rescan = rescan or drives.list_usb_drives                  # Windows (v0.9)
 +        self.open_session = open_session or win_raw.open_session         # Windows (v0.9)
++        self.hold_image = hold_image or (lambda path: open(path, "rb"))   # Windows (v0.9)
  
      def start(self):
          threading.Thread(target=self._run, daemon=True).start()
@@ -2290,7 +2312,7 @@ index 2c21fef..5cfc106 100644
          stuck = []
          try:
              for c in self.cards:
-@@ -889,6 +977,51 @@ class BatchBurn:
+@@ -889,6 +978,67 @@ class BatchBurn:
                                                       "reason": f"couldn't start writing: {e}"})
  
  
@@ -2307,26 +2329,42 @@ index 2c21fef..5cfc106 100644
 +        records = []
 +        for c in self.cards:
 +            r = found.get(c.get("id"))
-+            if r is None or r.get("bytes") != c.get("bytes"):
++            # Same slot ID is not enough: a card swapped into the same reader slot keeps the ID. Same size
++            # and same partitions, the rule the window uses for ticks (review I1).
++            if r is None or r.get("bytes") != c.get("bytes") or not InkpotWindow._same_card(c, r):
 +                GLib.idle_add(self.on_error, IDENTITY_REFUSAL.format(name=name(c)))
 +                return
 +            records.append(r)
++        # Keep the image open while the cards are locked: Windows then refuses to lock the volume the image
++        # lives on, even if holds_file() missed it (subst drive, junction, link) (review I2).
++        try:
++            held = self.hold_image(self.iso_path)
++        except OSError as e:
++            GLib.idle_add(self.on_error, f"Inkpot couldn't read the image file ({e.strerror or e}). "
++                                         f"Nothing was written to any card.")
++            return
 +        sessions = []
-+        for r in records:
++        try:
++            for r in records:
++                try:
++                    sessions.append(self.open_session(r))
++                except Exception as e:  # noqa: BLE001
++                    for s in sessions:
++                        s.release()
++                    if isinstance(e, win_raw.LockError):
++                        text = LOCK_REFUSAL.format(name=name(r))
++                    elif isinstance(e, win_raw.IdentityError):
++                        text = IDENTITY_REFUSAL.format(name=name(r))
++                    else:
++                        text = f"Couldn't get {name(r)} ready ({e}). Nothing was written to any card."
++                    print(f"[inkpot] {name(r)}: {e}", flush=True)
++                    GLib.idle_add(self.on_error, text)
++                    return
++        finally:
 +            try:
-+                sessions.append(self.open_session(r))
-+            except Exception as e:  # noqa: BLE001
-+                for s in sessions:
-+                    s.release()
-+                if isinstance(e, win_raw.LockError):
-+                    text = LOCK_REFUSAL.format(name=name(r))
-+                elif isinstance(e, win_raw.IdentityError):
-+                    text = IDENTITY_REFUSAL.format(name=name(r))
-+                else:
-+                    text = f"Couldn't get {name(r)} ready ({e}). Nothing was written to any card."
-+                print(f"[inkpot] {name(r)}: {e}", flush=True)
-+                GLib.idle_add(self.on_error, text)
-+                return
++                held.close()
++            except Exception:  # noqa: BLE001
++                pass
 +        for i, (r, s) in enumerate(zip(records, sessions)):
 +            try:
 +                extra = {"settings": self.settings[i]} if self.settings else {}
@@ -2342,7 +2380,7 @@ index 2c21fef..5cfc106 100644
  def _unmount_card(dev):
      """Unmount every partition of `dev` (the desktop auto-mounts cards); returns the ones still mounted."""
      return BurnWorker(None, dev, 0, None, None, None)._unmount_partitions(dev)
-@@ -900,7 +1033,7 @@ class ApplyWorker:
+@@ -900,7 +1050,7 @@ class ApplyWorker:
  
      def __init__(self, index, device, settings, on_card_done, apply=None):
          self.index, self.device, self.settings, self.on_card_done = index, device, settings, on_card_done
@@ -2351,7 +2389,7 @@ index 2c21fef..5cfc106 100644
  
      def start(self):
          threading.Thread(target=self._run, daemon=True).start()
-@@ -933,7 +1066,12 @@ class SetupsDialog(Gtk.Window):
+@@ -933,7 +1083,12 @@ class SetupsDialog(Gtk.Window):
          self.root = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
          for m in ("top", "bottom", "start", "end"):
              getattr(self.root, f"set_margin_{m}")(16)
@@ -2365,7 +2403,7 @@ index 2c21fef..5cfc106 100644
          self.warning = Gtk.Label(label="", xalign=0)
          self.warning.set_wrap(True)
          self.warning.add_css_class("inkpot-warn")
-@@ -1165,6 +1303,7 @@ class InkpotWindow(Adw.ApplicationWindow):
+@@ -1165,6 +1320,7 @@ class InkpotWindow(Adw.ApplicationWindow):
          self.ticked = {}               # Inscribe: stable ID -> the card's record AS TICKED (re-checked before writing)
          self._card_rows = []           # Inscribe progress page: one {"bar", "state"} per card being written
          self._card_results = {}        # index -> result dict, filled as each card finishes
@@ -2373,7 +2411,7 @@ index 2c21fef..5cfc106 100644
  
          root = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
          self.set_content(root)
-@@ -1427,6 +1566,9 @@ class InkpotWindow(Adw.ApplicationWindow):
+@@ -1427,6 +1583,9 @@ class InkpotWindow(Adw.ApplicationWindow):
          footer = Gtk.Label(label=VERSION, xalign=0)
          footer.add_css_class("inkpot-footer")
          body.append(footer)
@@ -2383,7 +2421,7 @@ index 2c21fef..5cfc106 100644
          return body
  
      # ── BURN PAGE ──
-@@ -1466,6 +1608,15 @@ class InkpotWindow(Adw.ApplicationWindow):
+@@ -1466,6 +1625,15 @@ class InkpotWindow(Adw.ApplicationWindow):
          self.burn_speed.add_css_class("inkpot-burn-speed")
          box.append(self.burn_speed)
  
@@ -2399,7 +2437,32 @@ index 2c21fef..5cfc106 100644
          # Copy drive only: the twin warning gets its own line, big enough to be read.
          self.twin_note = Gtk.Label(label="")
          self.twin_note.add_css_class("inkpot-twin-note")
-@@ -1931,7 +2082,7 @@ class InkpotWindow(Adw.ApplicationWindow):
+@@ -1837,8 +2005,22 @@ class InkpotWindow(Adw.ApplicationWindow):
+             fresh = {d.get("id"): d for d in found}
+             self.ticked = {i: t for i, t in self.ticked.items() if i in fresh and self._same_card(t, fresh[i])}
+         if not found:
+-            _path, err = drives.protect_status()
+-            if err:
++            try:
++                _path, err = drives.protect_status()
++            except RuntimeError as e:          # Windows with %APPDATA% unset: say so, never crash the window
++                _path, err = None, None
++                scan_err = f"Inkpot couldn't find its settings folder ({e})."
++            else:
++                scan_err = None
++            if plat.IS_WINDOWS:
++                import win_list
++                scan_err = win_list.last_error() or scan_err
++            if scan_err:
++                # The Windows scan failed closed (review I3). Say why, not "insert a USB drive".
++                self._show_empty_state(self.drive_list, "Inkpot couldn't list drives safely.",
++                                       f"{scan_err} No drive is offered for writing until this is fixed. "
++                                       "Press refresh to try again.")
++            elif err:
+                 # The scan failed closed. Say why, or the user goes hunting for a drive problem.
+                 # err already names the file (drives._load_protected); don't repeat the path.
+                 self._show_empty_state(self.drive_list, "Inkpot can't read its protect-list.",
+@@ -1931,7 +2113,7 @@ class InkpotWindow(Adw.ApplicationWindow):
          primary.add_css_class("inkpot-drive-name")
          box.append(primary)
          label = drive.get("label", "").strip()
@@ -2408,7 +2471,7 @@ index 2c21fef..5cfc106 100644
          if label:
              bits.append("\u201c" + label + "\u201d")
          if drive.get("protected"):
-@@ -2022,6 +2173,18 @@ class InkpotWindow(Adw.ApplicationWindow):
+@@ -2022,6 +2204,18 @@ class InkpotWindow(Adw.ApplicationWindow):
          return (self.save_dest or "") + (".xz" if self.compress_check.get_active() else "")
  
      def _update_readiness(self):
@@ -2427,7 +2490,7 @@ index 2c21fef..5cfc106 100644
          if self.mode == "save":
              src, dest = self.selected_source, self.save_dest
              ready = bool(src and dest)
-@@ -2067,7 +2230,7 @@ class InkpotWindow(Adw.ApplicationWindow):
+@@ -2067,7 +2261,7 @@ class InkpotWindow(Adw.ApplicationWindow):
                      "<span foreground='" + INK + "'>" + GLib.markup_escape_text(setup["name"]) + "</span>"
                      "<span foreground='" + SEPIA + "'>  →  </span>"
                      "<span foreground='" + INK + "'>"
@@ -2436,7 +2499,7 @@ index 2c21fef..5cfc106 100644
              elif cards:
                  self.status.set_markup(soft + "Cards ticked. Now pick a setup in Settings.</span>")
              else:
-@@ -2081,7 +2244,7 @@ class InkpotWindow(Adw.ApplicationWindow):
+@@ -2081,7 +2275,7 @@ class InkpotWindow(Adw.ApplicationWindow):
          if packed:
              self.status.set_markup("<span foreground='" + INK_SOFT + "'>✗ " + GLib.markup_escape_text(packed) + "</span>")
          elif ready:
@@ -2445,7 +2508,7 @@ index 2c21fef..5cfc106 100644
              self.status.set_markup(
                  "<span foreground='" + SEPIA + "'>Ready to inscribe  </span>"
                  "<span foreground='" + INK + "'>" + GLib.markup_escape_text(os.path.basename(iso)) + "</span>"
-@@ -2185,6 +2348,9 @@ class InkpotWindow(Adw.ApplicationWindow):
+@@ -2185,6 +2379,9 @@ class InkpotWindow(Adw.ApplicationWindow):
          self.refresh_drives()
  
      def on_inscribe_clicked(self, _btn):
@@ -2455,7 +2518,7 @@ index 2c21fef..5cfc106 100644
          if self.mode == "settings":
              self._confirm_card_settings()
              return
-@@ -2222,7 +2388,7 @@ class InkpotWindow(Adw.ApplicationWindow):
+@@ -2222,7 +2419,7 @@ class InkpotWindow(Adw.ApplicationWindow):
          for i, d in enumerate(cards):
              name = " ".join(p for p in (d.get("vendor", ""), d.get("model", "")) if p).strip() or "USB drive"
              slot = self._slot_text(d)
@@ -2464,7 +2527,7 @@ index 2c21fef..5cfc106 100644
                           + (f" \u2192 {plan[i]['hostname']}" if plan else ""))
          n = len(cards)
          what = "it" if n == 1 else "each of them"
-@@ -2564,7 +2730,7 @@ class InkpotWindow(Adw.ApplicationWindow):
+@@ -2564,7 +2761,7 @@ class InkpotWindow(Adw.ApplicationWindow):
          self._card_rows, self._card_results = [], {}
          for d in cards:
              row = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4)
@@ -2473,7 +2536,7 @@ index 2c21fef..5cfc106 100644
              name.add_css_class("inkpot-drive-meta")
              row.append(name)
              bar = Gtk.ProgressBar()
-@@ -2631,6 +2797,7 @@ class InkpotWindow(Adw.ApplicationWindow):
+@@ -2631,6 +2828,7 @@ class InkpotWindow(Adw.ApplicationWindow):
          else:
              self.burn_headline.set_text(inscribe_headline(done, getattr(self, "_burn_setup_name", None)))
          self.burn_speed.set_text("Safe to remove the card." if n == 1 else "Safe to remove the cards.")
@@ -2481,7 +2544,7 @@ index 2c21fef..5cfc106 100644
          self._set_writing(False)
          self.burn_done_btn.set_label("Burn another")
          self.burn_done_btn.set_visible(True)
-@@ -2658,6 +2825,7 @@ class InkpotWindow(Adw.ApplicationWindow):
+@@ -2658,6 +2856,7 @@ class InkpotWindow(Adw.ApplicationWindow):
  
      def on_reset(self, _btn):
          self._burn_settings_skip = None
@@ -2489,7 +2552,7 @@ index 2c21fef..5cfc106 100644
          self.twin_note.set_visible(False)
          self.ticked = {}                # "Burn another": new cards go into the same slots, tick afresh
          self.cards_box.set_visible(False)
-@@ -2733,7 +2901,11 @@ class InkpotApp(Adw.Application):
+@@ -2733,7 +2932,11 @@ class InkpotApp(Adw.Application):
          _load_bundled_fonts()
          force_light_scheme()
          self._install_css()
@@ -2502,7 +2565,7 @@ index 2c21fef..5cfc106 100644
          win.present()
  
      def _install_css(self):
-@@ -2746,9 +2918,35 @@ class InkpotApp(Adw.Application):
+@@ -2746,9 +2949,35 @@ class InkpotApp(Adw.Application):
          )
  
  
@@ -3417,49 +3480,47 @@ index 0000000..3cf94af
 +
 +print(f"\n{passed} passed, {failed} failed")
 +sys.exit(1 if failed else 0)
-diff --git a/test_setups.py b/test_setups.py
-index 3e248e9..0f8e90b 100644
---- a/test_setups.py
-+++ b/test_setups.py
-@@ -64,8 +64,10 @@ raises("duplicate name refused", lambda: setups.apply_edit(None, FORM, hasher=fa
- store.save([s1], "Build card")
- r = store.load()
- ok("round trip", r["setups"] == [s1] and r["last"] == "Build card" and r["warning"] is None, r)
--ok("file 0600", stat.S_IMODE(os.stat(FILE).st_mode) == 0o600, oct(os.stat(FILE).st_mode))
--ok("folder 0700", stat.S_IMODE(os.stat(os.path.dirname(FILE)).st_mode) == 0o700)
-+if os.name != "nt":   # Windows: the per-user %APPDATA% ACL guards the file, not POSIX modes
-+    ok("file 0600", stat.S_IMODE(os.stat(FILE).st_mode) == 0o600, oct(os.stat(FILE).st_mode))
-+if os.name != "nt":   # Windows: the per-user %APPDATA% ACL guards the file, not POSIX modes
-+    ok("folder 0700", stat.S_IMODE(os.stat(os.path.dirname(FILE)).st_mode) == 0o700)
- ok("chowned to the invoking user", (FILE + ".tmp", 1000, 1000) in chowns and (os.path.dirname(FILE), 1000, 1000) in chowns, chowns)
- with open(FILE) as f:
-     text = f.read()
-@@ -127,12 +129,15 @@ st = setups.starter("Pacific/Auckland")
- ok("starter fields", st["name"] == "Build card" and st["hostname"] == "pilnk-build" and st["user"] == "pilnk"
-    and st["ssh_on"] and st["ssh_password_login"] and st["wifi"] is None and st["timezone"] == "Pacific/Auckland"
-    and st["password_hash"] == "", st)
-+import plat  # noqa: E402
-+_was_windows, plat.IS_WINDOWS = plat.IS_WINDOWS, False   # these four drive the Linux branch
- ok("tz from /etc/timezone", setups.laptop_timezone(read=lambda p: "Pacific/Auckland\n" if p == "/etc/timezone" else None,
-                                                     readlink=lambda p: None) == "Pacific/Auckland")
- ok("tz from localtime link", setups.laptop_timezone(read=lambda p: None,
-                                                      readlink=lambda p: "/usr/share/zoneinfo/Europe/London") == "Europe/London")
- ok("tz unknown", setups.laptop_timezone(read=lambda p: None, readlink=lambda p: None) == "")
- ok("tz junk ignored", setups.laptop_timezone(read=lambda p: "../../etc\n", readlink=lambda p: None) == "")
-+plat.IS_WINDOWS = _was_windows
- 
- # ── no ids: no chown, still 0600 ──
- home2 = tempfile.mkdtemp(prefix="inkpot-home2-")
-diff --git a/test_ui_setups.py b/test_ui_setups.py
-index 2e6a0f9..38b5b84 100644
---- a/test_ui_setups.py
-+++ b/test_ui_setups.py
-@@ -149,5 +149,25 @@ d3.f_password2.set_text("pw")
- d3.save_btn.emit("clicked")
- ok("openssl missing shown", st3.saves == [] and "openssl" in d3.error.get_text(), d3.error.get_text())
- 
+diff --git a/test_ui_setups_scroll.py b/test_ui_setups_scroll.py
+new file mode 100644
+index 0000000..3a499ad
+--- /dev/null
++++ b/test_ui_setups_scroll.py
+@@ -0,0 +1,56 @@
++"""
++v0.9: the Card setups dialog scrolls, so Save setup and Done stay reachable on a short screen (found on a
++1280x800 Windows VM). Headless, using fake_gi in place of GTK. Run: python3 test_ui_setups_scroll.py
++"""
++import fake_gi
++fake_gi.install()
 +
-+# ── v0.9: the dialog scrolls, so Save setup and Done stay reachable on a short screen (1280x800 VM) ──
++import inkpot  # noqa: E402
++import setups  # noqa: E402
++
++passed = failed = 0
++
++
++def ok(name, cond, detail=""):
++    global passed, failed
++    if cond:
++        passed += 1
++        print("PASS", name)
++    else:
++        failed += 1
++        print("FAIL", name, detail)
++
++
++class FakeStore:
++    def load(self):
++        return {"setups": [], "last": None, "warning": None}
++
++    def save(self, items, last):
++        pass
++
++
++def fake_hash(pw, salt=None, run=None):
++    return "$6$fake$" + "x" * len(pw)
++
++
 +def scroller_between(widget, top):
 +    w = getattr(widget, "_parent", None)
 +    while w is not None and w is not top:
@@ -3469,17 +3530,18 @@ index 2e6a0f9..38b5b84 100644
 +    return None
 +
 +
-+d4 = inkpot.SetupsDialog(None, FakeStore(), on_closed=lambda n: None, hasher=fake_hash)
-+sw = scroller_between(d4.save_btn, d4)
++setups.laptop_timezone = lambda **k: "Pacific/Auckland"
++d = inkpot.SetupsDialog(None, FakeStore(), on_closed=lambda n: None, hasher=fake_hash)
++sw = scroller_between(d.save_btn, d)
 +ok("save setup sits inside a scroller", sw is not None)
-+ok("done sits inside the same scroller", sw is not None and scroller_between(d4.close_btn, d4) is sw)
++ok("done sits inside the same scroller", sw is not None and scroller_between(d.close_btn, d) is sw)
 +ok("scroller scrolls up and down only", sw is not None
 +   and getattr(sw, "_policy", None) == (inkpot.Gtk.PolicyType.NEVER, inkpot.Gtk.PolicyType.AUTOMATIC),
 +   getattr(sw, "_policy", None))
 +ok("scroller fills the dialog", sw is not None and sw.get_vexpand())
 +
- print(f"\n{passed} passed, {failed} failed")
- raise SystemExit(1 if failed else 0)
++print(f"\n{passed} passed, {failed} failed")
++raise SystemExit(1 if failed else 0)
 diff --git a/test_win_bootfs.py b/test_win_bootfs.py
 new file mode 100644
 index 0000000..c460a9d
@@ -6557,10 +6619,10 @@ index 0000000..6490e04
 \ No newline at end of file
 diff --git a/test_win_list.py b/test_win_list.py
 new file mode 100644
-index 0000000..d00c7ca
+index 0000000..dec656b
 --- /dev/null
 +++ b/test_win_list.py
-@@ -0,0 +1,406 @@
+@@ -0,0 +1,424 @@
 +"""Windows port Task 2: the Windows drive list keeps every Linux safety rule. Run: python3 test_win_list.py"""
 +import copy
 +import json
@@ -6720,6 +6782,24 @@ index 0000000..d00c7ca
 +    ok("bitlocker_query_failed_raises", False, "no exception")
 +except win_list.UnsafeScan as e:
 +    ok("bitlocker_query_failed_raises", "BitLocker" in str(e), str(e))
++# review I4: the BitLocker WMI namespace is missing on some Windows Home installs. That one error means
++# "no BitLocker volumes", not "unsafe"; every other failure still lists nothing
++NS = {"ok": False, "error": "Invalid namespace", "volumes": [],
++      "code": "HRESULT 0x8004100e,Microsoft.Management.Infrastructure.CimCmdlets.GetCimInstanceCommand"}
++ok("bitlocker_no_namespace_lists_drives", numbers(recs(scan([stick(1)], bitlocker=NS, pagefiles=[]))) == [1])
++ok("bitlocker_no_namespace_native_code", numbers(recs(scan([stick(1)], pagefiles=[], bitlocker={
++    "ok": False, "error": "x", "volumes": [], "native": "InvalidNamespace"}))) == [1])
++for name, bad in (("access_denied", {"ok": False, "error": "Access denied", "volumes": [],
++                                     "code": "HRESULT 0x80041003,Microsoft.Management.Infrastructure.CimCmdlets"}),
++                  ("no_code", {"ok": False, "error": "Invalid namespace", "volumes": []}),
++                  ("code_in_message_only", {"ok": False, "error": "0x8004100e", "volumes": []})):
++    try:
++        recs(scan([stick(1)], bitlocker=bad, pagefiles=[]))
++        ok(f"bitlocker_{name}_still_refuses", False, "no exception")
++    except win_list.UnsafeScan as e:
++        ok(f"bitlocker_{name}_still_refuses", "BitLocker" in str(e), str(e))
++ok("ps_scan_reports_bitlocker_error_id", "$bitlocker.code" in win_list.PS_SCAN
++   and "FullyQualifiedErrorId" in win_list.PS_SCAN and "NativeErrorCode" in win_list.PS_SCAN)
 +try:
 +    recs(scan([stick(1)], pagefiles=["error: Access denied"]))
 +    ok("pagefile_query_failed_raises", False, "no exception")
@@ -6969,10 +7049,10 @@ index 0000000..d00c7ca
 +sys.exit(1 if failed else 0)
 diff --git a/test_win_raw.py b/test_win_raw.py
 new file mode 100644
-index 0000000..eeb6acd
+index 0000000..cbc80d1
 --- /dev/null
 +++ b/test_win_raw.py
-@@ -0,0 +1,430 @@
+@@ -0,0 +1,459 @@
 +"""Windows port Task 3: the raw-disk session (locks, identity check, aligned I/O). Run: python3 test_win_raw.py"""
 +import atexit
 +import ctypes
@@ -7183,6 +7263,35 @@ index 0000000..eeb6acd
 +k = kernel(serials={})
 +s = W.open_session(record(serial=""), api=k, sleep=nosleep)
 +ok("identity_weak_record_skips_serial", s.size == 16 * MiB)
++s.release()
++
++# ── identity: the partition layout must still be the picked card's (review I1: a reader slot's serial
++#    belongs to the reader, so a same-size card swapped into the slot passes number + serial + size) ──
++PARTS2 = [["p1", 4 * MiB], ["p2", 8 * MiB]]
++k = kernel(layouts={1: ("MBR", [8 * MiB])})
++e = raises(lambda: W.open_session(record(parts=PARTS2), api=k, sleep=nosleep), W.IdentityError)
++ok("identity_layout_refused", isinstance(e, W.IdentityError) and "Disk 1" in str(e), e)
++ok("identity_layout_no_handles", k.open_handles() == [] and k.locked == set(), (k.open_handles(), k.locked))
++ok("identity_layout_nothing_written", [c for c in k.calls if c[0] == "write"] == [])
++k = kernel(layouts={1: ("MBR", [4 * MiB, 8 * MiB])})
++s = W.open_session(record(parts=PARTS2), api=k, sleep=nosleep)
++ok("identity_layout_mbr_match_opens", s.size == 16 * MiB)
++s.release()
++k = kernel(layouts={1: ("GPT", [8 * MiB, 4 * MiB])})
++s = W.open_session(record(parts=[["p2", 8 * MiB], ["p1", 4 * MiB]]), api=k, sleep=nosleep)
++ok("identity_layout_gpt_match_opens", s.size == 16 * MiB)
++s.release()
++k = kernel(layouts={1: ("MBR", [4 * MiB, 8 * MiB])})
++e = raises(lambda: W.open_session(record(parts=[]), api=k, sleep=nosleep), W.IdentityError)
++ok("identity_blank_record_partitioned_disk_refused", isinstance(e, W.IdentityError), e)
++k = kernel()                                  # a blank (RAW) disk, picked as blank
++s = W.open_session(record(parts=[]), api=k, sleep=nosleep)
++ok("identity_blank_matches_blank", s.size == 16 * MiB)
++s.release()
++k = kernel(layouts={1: ("MBR", [4 * MiB, 8 * MiB])})
++s = W.open_session(record(), api=k, sleep=nosleep)
++ok("identity_no_parts_key_skips_layout", s.size == 16 * MiB
++   and not any(c[0] == "ioctl" and c[2] == FK.IOCTL_DISK_GET_DRIVE_LAYOUT_EX for c in k.calls))
 +s.release()
 +
 +# ── raw write is refused while a volume is mounted (fake enforces it, as Windows does) ──
@@ -7403,12 +7512,79 @@ index 0000000..eeb6acd
 +
 +print(f"\n{passed} passed, {failed} failed")
 +sys.exit(1 if failed else 0)
+diff --git a/test_win_setups.py b/test_win_setups.py
+new file mode 100644
+index 0000000..3e4ebad
+--- /dev/null
++++ b/test_win_setups.py
+@@ -0,0 +1,61 @@
++"""
++The setups store on the platform it runs on (Windows CI runs this in place of test_setups.py, whose POSIX
++mode and /etc/timezone checks are Linux-only). Run: python3 test_win_setups.py
++"""
++import json
++import os
++import shutil
++import tempfile
++
++import setups
++
++passed = failed = 0
++
++
++def ok(name, cond, detail=""):
++    global passed, failed
++    if cond:
++        passed += 1
++        print("PASS", name)
++    else:
++        failed += 1
++        print("FAIL", name, detail)
++
++
++def fake_hash(pw, salt=None, run=None):
++    return "$6$fake$" + str(len(pw))
++
++
++FORM = {"name": "Build card", "hostname": "pilnk-build", "user": "pilnk", "password": "Pa55word!",
++        "ssh_on": True, "ssh_password_login": True, "ssh_key": "", "wifi_on": False, "ssid": "",
++        "wifi_password": "", "open_network": False, "hidden": False, "country": "NZ",
++        "timezone": "Pacific/Auckland"}
++
++root = tempfile.mkdtemp(prefix="inkpot-appdata-")
++folder = os.path.join(root, "Inkpot")             # the shape of %APPDATA%\Inkpot
++store = setups.Store(root, ids=None, chown=None, folder=folder)
++FILE = os.path.join(folder, "setups.json")
++ok("empty load", store.load() == {"setups": [], "last": None, "warning": None})
++s1 = setups.apply_edit(None, FORM, hasher=fake_hash)
++store.save([s1], "Build card")
++r = store.load()
++ok("round trip", r["setups"] == [s1] and r["last"] == "Build card" and r["warning"] is None, r)
++with open(FILE, encoding="utf-8") as f:
++    text = f.read()
++ok("no plain password on disk", "Pa55word!" not in text)
++ok("versioned file", json.loads(text)["version"] == 1)
++ok("no temp file left", os.listdir(folder) == ["setups.json"], os.listdir(folder))
++store.save([s1], None)                            # replace over an existing file (os.replace on Windows)
++ok("second save replaces", store.load()["last"] is None and os.listdir(folder) == ["setups.json"])
++with open(FILE, "w", encoding="utf-8") as f:
++    f.write("{not json")
++r = store.load()
++ok("broken load empty + warning", r["setups"] == [] and r["warning"] and "setups.json.broken" in r["warning"], r)
++ok("broken bytes kept aside", open(FILE + ".broken", encoding="utf-8").read() == "{not json"
++   and not os.path.exists(FILE))
++store.save([s1], None)
++ok("save after broken", store.load()["setups"] == [s1])
++
++shutil.rmtree(root, ignore_errors=True)
++print(f"\n{passed} passed, {failed} failed")
++raise SystemExit(1 if failed else 0)
 diff --git a/test_win_ui.py b/test_win_ui.py
 new file mode 100644
-index 0000000..3123e7f
+index 0000000..e59be2c
 --- /dev/null
 +++ b/test_win_ui.py
-@@ -0,0 +1,215 @@
+@@ -0,0 +1,245 @@
 +"""Windows port Task 7: the window on Windows (modes, drive names, format prompt, admin gate, selfcheck).
 +Run: python3 test_win_ui.py"""
 +import contextlib
@@ -7574,6 +7750,36 @@ index 0000000..3123e7f
 +w3._update_readiness()
 +ok("admin_inscribe_on", w3.inscribe_btn.get_sensitive())
 +
++# review I3: an empty list on Windows says why (scan failed / settings folder missing), and a missing
++# %APPDATA% never stops the window from opening
++import win_list  # noqa: E402
++_real_cards, _real_last, _real_status = STATE["cards"], win_list.last_error, drives.protect_status
++STATE["cards"] = []
++win_list.last_error = lambda: win_list.SCAN_FAILED
++we = real_win(app=None)
++text = " ".join(all_text(we.drive_list))
++ok("win_empty_shows_scan_reason", "PowerShell didn't answer" in text and "Insert a USB drive" not in text, text)
++
++
++def no_appdata():
++    raise RuntimeError("APPDATA is not set")
++
++
++drives.protect_status = no_appdata
++win_list.last_error = lambda: "Inkpot couldn't find its settings folder (APPDATA is not set)."
++try:
++    we = real_win(app=None)
++    text = " ".join(all_text(we.drive_list))
++    ok("win_no_appdata_window_opens", "settings folder" in text, text)
++except RuntimeError as e:
++    ok("win_no_appdata_window_opens", False, e)
++drives.protect_status = lambda: ("x", None)        # settings folder fine, protect-list fine, scan fine
++win_list.last_error = lambda: None
++we = real_win(app=None)
++text = " ".join(all_text(we.drive_list))
++ok("win_empty_no_reason_plain_copy", "No USB drives found." in text, text)
++STATE["cards"], win_list.last_error, drives.protect_status = _real_cards, _real_last, _real_status
++
 +# selfcheck (testhook: whether win_testhook can be imported; the source tree has it, the release must not)
 +import importlib.util  # noqa: E402
 +_real_find = importlib.util.find_spec
@@ -7626,10 +7832,10 @@ index 0000000..3123e7f
 +raise SystemExit(1 if failed else 0)
 diff --git a/test_win_write.py b/test_win_write.py
 new file mode 100644
-index 0000000..320427a
+index 0000000..391c095
 --- /dev/null
 +++ b/test_win_write.py
-@@ -0,0 +1,447 @@
+@@ -0,0 +1,496 @@
 +"""Windows port Task 4: write, verify and the fake-card probe on Windows. Run: python3 test_win_write.py"""
 +import atexit
 +import io
@@ -7974,15 +8180,15 @@ index 0000000..320427a
 +V4 = "\\\\?\\Volume{44444444-0000-0000-0000-000000000004}"
 +
 +
-+def batch(k, cards, found=None, verify_on=False, check="off"):
++def batch(k, cards, found=None, verify_on=False, check="off", **kw):
 +    ev = {"err": [], "done": {}, "stage": [], "prog": []}
-+    bb = inkpot.BatchBurn(cards, IMG, SIZE, verify_on,
++    kw.setdefault("open_session", lambda r: W.open_session(r, api=k, sleep=nosleep))
++    bb = inkpot.BatchBurn(cards, IMG, SIZE, verify_on, **kw,
 +                          on_progress=lambda i, f, c, sp: ev["prog"].append((i, c)),
 +                          on_stage=lambda i, t: ev["stage"].append((i, t)),
 +                          on_card_done=lambda i, r: ev["done"].__setitem__(i, r),
 +                          on_error=lambda t: ev["err"].append(t), check=check,
-+                          rescan=lambda: list(cards if found is None else found),
-+                          open_session=lambda r: W.open_session(r, api=k, sleep=nosleep))
++                          rescan=lambda: list(cards if found is None else found))
 +    bb._run()
 +    return ev
 +
@@ -8018,6 +8224,55 @@ index 0000000..320427a
 +ev = batch(kk, [r3, r4], found=[r3, dict(r4, bytes=32 * MiB)])
 +ok("batch_card_resized_refused", ev["err"] and "Disk 4 (F:) isn't the card you picked" in ev["err"][0], ev["err"])
 +ok("batch_card_resized_no_sessions", [c for c in kk.calls if c[0] == "open"] == [], kk.calls[:3])
++
++# review I1: same slot ID and size on the rescan, but a different partition layout = a different card
++kk, r3, r4, a, b2 = two()
++r4p = dict(r4, parts=[["p1", 16 * MiB]])
++ev = batch(kk, [r3, r4p], found=[r3, dict(r4p, parts=[["p1", 4 * MiB], ["p2", 12 * MiB]])])
++ok("batch_card_layout_changed_refused", ev["err"] == ["Disk 4 (F:) isn't the card you picked any more. "
++                                                      "Nothing was written to any card."], ev["err"])
++ok("batch_card_layout_changed_no_sessions", [c for c in kk.calls if c[0] == "open"] == [], kk.calls[:3])
++
++# review I2: the image stays open while the cards are locked, so Windows itself refuses to lock the
++# volume the image lives on even if holds_file() missed it (subst drive, junction, link)
++order = []
++
++
++class Held:
++    def close(self):
++        order.append("image closed")
++
++
++def hold(path):
++    order.append(("image held", path))
++    return Held()
++
++
++def logged_session(r):
++    order.append(("session", r["number"]))
++    return W.open_session(r, api=kk, sleep=nosleep)
++
++
++kk, r3, r4, a, b2 = two()
++ev = batch(kk, [r3, r4], hold_image=hold, open_session=logged_session)
++ok("hold_image_before_sessions_closed_after", order == [("image held", IMG), ("session", 3), ("session", 4),
++                                                        "image closed"], order)
++ok("hold_image_cards_still_written", ev["done"].get(0, {}).get("ok") and ev["done"].get(1, {}).get("ok"), ev["done"])
++order.clear()
++kk, r3, r4, a, b2 = two(lock_fail={V4: -1})
++ev = batch(kk, [r3, r4], hold_image=hold, open_session=logged_session)
++ok("hold_image_closed_on_refusal", order[-1] == "image closed" and ev["err"], (order, ev["err"]))
++
++
++def no_image(path):
++    raise OSError(2, "No such file or directory")
++
++
++kk, r3, r4, a, b2 = two()
++ev = batch(kk, [r3, r4], hold_image=no_image)
++ok("hold_image_unreadable_refused", ev["err"] and "couldn't read the image file" in ev["err"][0]
++   and "Nothing was written to any card" in ev["err"][0], ev["err"])
++ok("hold_image_unreadable_no_sessions", [c for c in kk.calls if c[0] == "open"] == [] and ev["done"] == {})
 +
 +rescans.clear()
 +kk, r3, r4, a, b2 = two(error_at={3: (5 * MiB, 1167)})
@@ -9028,10 +9283,10 @@ index 0000000..aade38c
 +    return result
 diff --git a/win_list.py b/win_list.py
 new file mode 100644
-index 0000000..dc4576e
+index 0000000..163e786
 --- /dev/null
 +++ b/win_list.py
-@@ -0,0 +1,438 @@
+@@ -0,0 +1,453 @@
 +"""
 +Inkpot — the Windows drive list (v0.9, Windows port).
 +
@@ -9143,6 +9398,8 @@ index 0000000..dc4576e
 +} catch {
 +    $bitlocker.ok = $false
 +    $bitlocker.error = [string]$_.Exception.Message
++    $bitlocker.code = [string]$_.FullyQualifiedErrorId
++    try { $bitlocker.native = [string]$_.Exception.NativeErrorCode } catch { $bitlocker.native = '' }
 +}
 +
 +$pagefiles = @()
@@ -9233,8 +9490,21 @@ index 0000000..dc4576e
 +    return out
 +
 +
++# WBEM_E_INVALID_NAMESPACE: the BitLocker WMI provider isn't installed (some Windows Home installs), so
++# Windows has no BitLocker volumes to report. Only this one error is read as "none"; any other fails closed.
++NO_BITLOCKER_PROVIDER = ("0x8004100e", "invalidnamespace")
++
++
++def _no_bitlocker_provider(bitlocker):
++    code = str(bitlocker.get("code") or "").lower()
++    native = str(bitlocker.get("native") or "").lower()
++    return NO_BITLOCKER_PROVIDER[0] in code or native == NO_BITLOCKER_PROVIDER[1]
++
++
 +def _bad_volumes(bitlocker):
 +    """Volume paths and letters that BitLocker protects or has locked. Raises UnsafeScan if the query failed."""
++    if isinstance(bitlocker, dict) and not bitlocker.get("ok") and _no_bitlocker_provider(bitlocker):
++        return set(), set()
 +    if not isinstance(bitlocker, dict) or not bitlocker.get("ok"):
 +        raise UnsafeScan(BITLOCKER_FAILED)
 +    paths, letters = set(), set()
@@ -9472,10 +9742,10 @@ index 0000000..dc4576e
 +    return bool(guid) and _norm_path(guid) in {_norm_path(v) for v in drive.get("volumes") or []}
 diff --git a/win_raw.py b/win_raw.py
 new file mode 100644
-index 0000000..5035082
+index 0000000..2f73d3d
 --- /dev/null
 +++ b/win_raw.py
-@@ -0,0 +1,423 @@
+@@ -0,0 +1,446 @@
 +"""
 +Inkpot on Windows: raw access to a card (v0.9, Windows port Task 3).
 +
@@ -9512,6 +9782,8 @@ index 0000000..5035082
 +IOCTL_DISK_GET_LENGTH_INFO = 0x7405C
 +IOCTL_DISK_GET_DRIVE_GEOMETRY_EX = 0x700A0
 +IOCTL_DISK_UPDATE_PROPERTIES = 0x70140
++IOCTL_DISK_GET_DRIVE_LAYOUT_EX = 0x70050
++LAYOUT_HEAD, LAYOUT_ENTRY = 48, 144          # DRIVE_LAYOUT_INFORMATION_EX / PARTITION_INFORMATION_EX sizes
 +
 +LOCK_TRIES = 5
 +LOCK_WAIT = 0.2
@@ -9698,8 +9970,25 @@ index 0000000..5035082
 +    return h
 +
 +
++def _partition_lengths(api, raw):
++    """Sorted lengths of the partitions Windows sees on this disk right now (unused MBR slots left out)."""
++    buf = api.ioctl(raw, IOCTL_DISK_GET_DRIVE_LAYOUT_EX, b"", LAYOUT_HEAD + LAYOUT_ENTRY * 128)
++    count = struct.unpack_from("<I", buf, 4)[0] if len(buf) >= 8 else 0
++    out = []
++    for i in range(count):
++        at = LAYOUT_HEAD + i * LAYOUT_ENTRY + 16          # PartitionLength
++        if at + 8 > len(buf):
++            break
++        n = struct.unpack_from("<q", buf, at)[0]
++        if n > 0:
++            out.append(n)
++    return sorted(out)
++
++
 +def _check_identity(api, raw, record, who):
-+    """Raise IdentityError unless the opened handle is the picked card: device number, serial, size."""
++    """Raise IdentityError unless the opened handle is the picked card: serial, size and partition layout.
++    (The device number is only a sanity check: a handle opened as PhysicalDriveN always answers N. A card
++    in a reader slot shares the reader's serial, so the layout is what tells two same-size cards apart.)"""
 +    number = struct.unpack_from("<III", api.ioctl(raw, IOCTL_STORAGE_GET_DEVICE_NUMBER, b"", 12))[1]
 +    if number != record["number"]:
 +        raise IdentityError(errno.ENODEV, f"{who} isn't the card you picked any more (now disk {number})")
@@ -9712,6 +10001,10 @@ index 0000000..5035082
 +    size = _length(api, raw)
 +    if size != record.get("bytes"):
 +        raise IdentityError(errno.ENODEV, f"{who} isn't the card you picked any more (size changed)")
++    if "parts" in record:
++        want_parts = sorted(int(p[1]) for p in record.get("parts") or [] if int(p[1] or 0) > 0)
++        if _partition_lengths(api, raw) != want_parts:
++            raise IdentityError(errno.ENODEV, f"{who} isn't the card you picked any more (partitions changed)")
 +
 +
 +def open_session(record, api=None, sleep=time.sleep):
