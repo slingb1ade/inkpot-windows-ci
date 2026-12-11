@@ -140,9 +140,18 @@ index 0000000..f53f977
 +        working-directory: src
 +        run: python ci/e2e_windows.py
 diff --git a/AppImageBuilder.yml b/AppImageBuilder.yml
-index a7579bb..f03e69b 100644
+index a7579bb..e163061 100644
 --- a/AppImageBuilder.yml
 +++ b/AppImageBuilder.yml
+@@ -4,7 +4,7 @@ version: 1
+ # Inkpot AppImage recipe.
+ #
+ # Build:  appimage-builder --recipe AppImageBuilder.yml --skip-test
+-# Run:    sudo -E ./Inkpot-0.8.0-x86_64.AppImage
++# Run:    sudo -E ./Inkpot-0.9.0-x86_64.AppImage
+ #
+ # WHY sudo: Inkpot writes to block devices (/dev/sdX) which needs root.
+ # The whole app runs as root by design — see README "Why root?".
 @@ -36,7 +36,7 @@ script:
    # files MUST live next to inkpot.py.
    - rm -rf AppDir || true
@@ -152,6 +161,21 @@ index a7579bb..f03e69b 100644
    - cp Tangerine-Regular.ttf Tangerine-Bold.ttf AppDir/usr/share/inkpot/
    - cp inkpot.svg inkpot-mark.png inkpot-splash.png AppDir/usr/share/inkpot/
    # Icon for desktop integration
+@@ -53,7 +53,7 @@ AppDir:
+     id: io.pilnk.inkpot
+     name: Inkpot
+     icon: io.pilnk.inkpot
+-    version: 0.8.0
++    version: 0.9.0
+     exec: usr/bin/python3
+     exec_args: "$APPDIR/usr/share/inkpot/inkpot.py $@"
+ 
+@@ -136,4 +136,4 @@ AppImage:
+   # appimage-builder 1.1.0 — confirmed empirically on 2026-05-29 after
+   # builds output literal "Inkpot-{version}-{arch}.AppImage". Hardcoding
+   # keeps the filename predictable and the scp commands sane.
+-  file_name: "Inkpot-0.8.0-x86_64.AppImage"
++  file_name: "Inkpot-0.9.0-x86_64.AppImage"
 diff --git a/BUILD.md b/BUILD.md
 index 9ee638c..f3abcb3 100644
 --- a/BUILD.md
@@ -199,7 +223,7 @@ index 9ee638c..f3abcb3 100644
 +
 +When a module is added, add it to the AppImage `cp` line too: `test_packaging.py` fails until you do.
 diff --git a/README.md b/README.md
-index ade421b..4249a50 100644
+index ade421b..1bc47ef 100644
 --- a/README.md
 +++ b/README.md
 @@ -54,6 +54,31 @@ For **Save to image**'s shrink step you also want `mount` (`losetup`), `fdisk` (
@@ -234,6 +258,15 @@ index ade421b..4249a50 100644
  ---
  
  ## How to use it
+@@ -310,6 +335,8 @@ The wordmark is set in **Tangerine**, loaded at runtime from inside the bundle 
+ 
+ ## Status
+ 
++**`v0.9.0` — the crossing.** Inkpot on Windows 10 and 11 (64-bit): Inscribe and Card settings, from a zip with no installer. The same safety rules as Linux: the Windows disk, internal disks, BitLocker, offline, read-only and protected drives are never offered, and each card is locked and re-checked (serial, size and partitions) before a byte is written. `.img`, `.img.xz` and `.iso` images, several cards at once, the fake-card check and Verify all work as on Linux. Linux is unchanged apart from the Card setups window now scrolling on short screens.
++
+ **`v0.8.0` — the imprint.** Card settings: saved setups (host name, user, SSH, Wi-Fi, time zone) added to Raspberry Pi OS Trixie cards, either right after Inscribe (each card numbered, written, verified, given its setup, then checked) or later in the new Card settings mode, with no rewrite. Every setup is read back from the card. A card that can't take settings says so before it leaves the reader. Passwords and Wi-Fi passwords are never stored as typed.
+ 
+ **`v0.7.0` — the pour.** Inscribe writes a `.img.xz` straight onto the card: unpacked on the way, nothing unpacked to disk, cards offered by the unpacked size, Verify compares the card with a second unpack, and a damaged or cut-short download never leaves a card that looks finished.
 diff --git a/bootfs.py b/bootfs.py
 index 3c4f98b..711b8aa 100644
 --- a/bootfs.py
@@ -2093,7 +2126,7 @@ index 6823be2..49cc3f7 100644
          dev = stat(path).st_dev
      except OSError:
 diff --git a/inkpot.py b/inkpot.py
-index 2c21fef..1d91e0d 100644
+index 2c21fef..6b9dd39 100644
 --- a/inkpot.py
 +++ b/inkpot.py
 @@ -24,7 +24,10 @@ import threading
@@ -2129,6 +2162,15 @@ index 2c21fef..1d91e0d 100644
  import cardsettings
  import setups
  from fileondrive import holds_file    # re-exported: inkpot.holds_file is what the UI and its tests use
+@@ -117,7 +125,7 @@ SEPIA       = "#6b4a2a"
+ DANGER      = "#8a3324"
+ 
+ TAGLINE     = "a quiet way to make a boot disk"
+-VERSION     = "v0.8.0 · the imprint"
++VERSION     = "v0.9.0 · the crossing"
+ 
+ # Fake-card check choices, in dropdown order (index 0 = the default)
+ CHECK_MODES = ("quick", "full", "off")
 @@ -234,7 +242,10 @@ def fresh_save_path(folder, today=None, exists=os.path.lexists):
  
  
@@ -3480,6 +3522,58 @@ index 0000000..3cf94af
 +
 +print(f"\n{passed} passed, {failed} failed")
 +sys.exit(1 if failed else 0)
+diff --git a/test_settings_batch.py b/test_settings_batch.py
+index 2ded4ab..a9e7d4c 100644
+--- a/test_settings_batch.py
++++ b/test_settings_batch.py
+@@ -186,7 +186,7 @@ with open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "AppImageBuil
+ cp = next(ln for ln in recipe.splitlines() if ln.strip().startswith("- cp inkpot.py"))
+ ok("recipe ships the v0.8 modules", all(m in cp.split() for m in ("cardsettings.py", "fatread.py", "bootfs.py", "setups.py")), cp)
+ ok("recipe leaves the test fixture and tools out", "fat_fixture.py" not in recipe and "tools/" not in cp, cp)
+-ok("recipe version 0.8.0", re.search(r"^\s+version: 0\.8\.0$", recipe, re.M) and 'file_name: "Inkpot-0.8.0-x86_64.AppImage"' in recipe)
++ok("recipe version 0.9.0", re.search(r"^\s+version: 0\.9\.0$", recipe, re.M) and 'file_name: "Inkpot-0.9.0-x86_64.AppImage"' in recipe)
+ 
+ 
+ # ── both card checks ask whether the card has started before (review I2) ──
+diff --git a/test_ui_copy.py b/test_ui_copy.py
+index 8eef93c..f07925b 100644
+--- a/test_ui_copy.py
++++ b/test_ui_copy.py
+@@ -208,7 +208,7 @@ w.on_inscribe_clicked(None)
+ fake_gi.MessageDialog.created[-1].respond("burn")
+ ok("inscribe one card: a batch of one, /dev/sdd", burns and [c["path"] for c in burns[-1][0][0]] == ["/dev/sdd"], burns[-1:])
+ 
+-ok("version is v0.8.0", inkpot.VERSION.startswith("v0.8.0"), inkpot.VERSION)
++ok("version is v0.9.0", inkpot.VERSION.startswith("v0.9.0"), inkpot.VERSION)
+ 
+ 
+ # ======== v0.3.1 leftovers ========
+diff --git a/test_ui_multi.py b/test_ui_multi.py
+index b95f19b..cc1f548 100644
+--- a/test_ui_multi.py
++++ b/test_ui_multi.py
+@@ -696,7 +696,7 @@ try:
+ except ImportError as e:
+     ok("final I1: shared module dderror exists", False, e)
+ 
+-ok("version is v0.8.0", inkpot.VERSION.startswith("v0.8.0"), inkpot.VERSION)
++ok("version is v0.9.0", inkpot.VERSION.startswith("v0.9.0"), inkpot.VERSION)
+ 
+ print(f"---- {passed} passed, {failed} failed")
+ sys.exit(1 if failed else 0)
+diff --git a/test_ui_save.py b/test_ui_save.py
+index 3910c62..5951d4b 100644
+--- a/test_ui_save.py
++++ b/test_ui_save.py
+@@ -635,7 +635,7 @@ saves[-1].kw["on_done"]({"ok": False, "path": None, "reason": "x"})
+ w.on_reset(None)
+ ok("final M-4: after a failed save, Back keeps the chosen name", w.save_dest == D5, w.save_dest)
+ 
+-ok("version v0.8.0 the imprint", inkpot.VERSION == "v0.8.0 · the imprint", inkpot.VERSION)
++ok("version v0.9.0 the crossing", inkpot.VERSION == "v0.9.0 · the crossing", inkpot.VERSION)
+ 
+ 
+ # ── started from the app menu (pkexec): setups and saves go to the user's home, not /root (review I1) ──
 diff --git a/test_ui_setups_scroll.py b/test_ui_setups_scroll.py
 new file mode 100644
 index 0000000..3a499ad
